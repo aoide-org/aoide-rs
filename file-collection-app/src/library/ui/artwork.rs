@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use egui::{Color32, ColorImage, Vec2};
+use egui::{Color32, ColorImage};
 
 use aoide::{
     media::artwork::{Artwork, ArtworkImage, EmbeddedArtwork},
@@ -25,14 +25,10 @@ fn artwork_thumbnail_image_from_pixels(pixels: Vec<Color32>) -> ColorImage {
         Some(pixels.len()),
         ARTWORK_THUMBNAIL_IMAGE_SIZE.checked_mul(ARTWORK_THUMBNAIL_IMAGE_SIZE)
     );
-    ColorImage {
-        size: [ARTWORK_THUMBNAIL_IMAGE_SIZE, ARTWORK_THUMBNAIL_IMAGE_SIZE],
-        source_size: Vec2::new(
-            ARTWORK_THUMBNAIL_IMAGE_SIZE as _,
-            ARTWORK_THUMBNAIL_IMAGE_SIZE as _,
-        ),
+    ColorImage::new(
+        [ARTWORK_THUMBNAIL_IMAGE_SIZE, ARTWORK_THUMBNAIL_IMAGE_SIZE],
         pixels,
-    }
+    )
 }
 
 #[must_use]

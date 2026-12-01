@@ -1127,8 +1127,8 @@ pub(super) fn paint_bubble_with_font(
 
 fn render_artwork_cell(ui: &mut Ui, item: &TrackListItem, row_height: f32) {
     debug_assert_eq!(
-        item.artwork_thumbnail_texture.size_vec2().x,
-        item.artwork_thumbnail_texture.size_vec2().y
+        item.artwork_thumbnail_texture.resolution_vec2().x,
+        item.artwork_thumbnail_texture.resolution_vec2().y
     );
     let artwork_texture = SizedTexture {
         id: item.artwork_thumbnail_texture.id(),

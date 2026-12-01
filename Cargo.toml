@@ -41,9 +41,9 @@ aoide-websrv-axum-sqlite = { version = "=0.8.0", path = "crates/websrv-axum-sqli
 # Commonly used dependencies.
 # Also serves for documenting the opionionated selection of third-party crates.
 aho-corasick = "1.1.5"
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bitflags = "2.13.2"
-blake3 = "1.8.7"
+blake3 = "1.8.9"
 bytes = "1.12.2"
 data-encoding = "2.11.1"
 derive_more = "2.1.1"
@@ -55,7 +55,7 @@ diesel = { version = "2.4.0", default-features = false, features = [
 directories = "6.0.0"
 discro = { version = "0.35.0", features = ["tokio"] }
 env_logger = "0.11.12"
-hashbrown = "0.17.1"
+hashbrown = "0.17.2"
 image = "0.25.10"
 itertools = "0.15.0"
 jiff = "0.2.46"

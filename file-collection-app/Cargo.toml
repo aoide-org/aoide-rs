@@ -29,7 +29,7 @@ path = ".."
 features = ["desktop-app", "async-file-dialog", "json-backend", "json-frontend", "sqlite-bundled"]
 
 [dependencies.clap]
-version = "4.6.9"
+version = "4.6.10"
 features = ["derive", "env"]
 
 [dependencies.log]
@@ -41,16 +41,16 @@ workspace = true
 features = ["macros", "rt-multi-thread"]
 
 [dependencies.eframe]
-version = "0.37.0"
+version = "0.38.0"
 default-features = false
 features = ["clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"]
 
 [dependencies.egui]
-version = "0.37.0"
+version = "0.38.0"
 default-features = false
 
 [dependencies.egui_extras]
-version = "0.37.0"
+version = "0.38.0"
 default-features = false
 
 # Spotify integration
@@ -73,7 +73,7 @@ workspace = true
 features = ["derive"]
 
 [dependencies.sha2]
-version = "0.11.1"
+version = "0.11.3"
 optional = true
 
 # mimalloc
