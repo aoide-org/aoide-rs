@@ -249,7 +249,7 @@ impl Harness {
 
 /// A position inside the title cell of the first row, right on top of the
 /// text of the label.
-const FIRST_ROW_LABEL_POS: Pos2 = Pos2::new(20.0, 62.0);
+const FIRST_ROW_LABEL_POS: Pos2 = Pos2::new(20.0, 70.0);
 
 fn title_only_harness() -> Harness {
     Harness::new(
@@ -420,7 +420,8 @@ fn rows_remain_clickable_if_the_columns_exceed_the_available_width() {
 /// The vertical center of the table header.
 const HEADER_Y: f32 = 44.0;
 
-/// Cells at x = [8..168], [176..416], and [424..].
+/// Cells at x = [8..176], [177..425], and [426..], separated by the
+/// resize handles at x = 176.5 and x = 425.5.
 fn three_columns_harness() -> Harness {
     let harness = Harness::new(
         TrackListColumns {
@@ -579,7 +580,7 @@ fn dragging_a_header_onto_itself_has_no_effect() {
 #[test]
 fn dragging_the_border_of_a_header_resizes_the_column() {
     let harness = three_columns_harness();
-    harness.drag(Pos2::new(172.0, HEADER_Y), Pos2::new(212.0, HEADER_Y));
+    harness.drag(Pos2::new(176.0, HEADER_Y), Pos2::new(216.0, HEADER_Y));
     assert_eq!(0, harness.msg_rx.try_iter().count());
     let width = harness.table_state.borrow().widths[&TrackListColumn::Artist];
     assert!(width > 180.0, "{width}");
@@ -588,7 +589,7 @@ fn dragging_the_border_of_a_header_resizes_the_column() {
 #[test]
 fn moving_columns_preserves_their_widths() {
     let mut harness = three_columns_harness();
-    harness.drag(Pos2::new(172.0, HEADER_Y), Pos2::new(212.0, HEADER_Y));
+    harness.drag(Pos2::new(176.0, HEADER_Y), Pos2::new(216.0, HEADER_Y));
     let width_before = harness.table_state.borrow().widths[&TrackListColumn::Artist];
     assert!(harness.columns.move_column(TrackListColumn::Artist, 2));
     harness.frame(Vec::new(), Modifiers::NONE, false);
@@ -825,14 +826,22 @@ fn genres_fields(genres: &str) -> MultiTrackFields {
 #[test]
 fn dragging_a_genre_reorders_the_genres() {
     let harness = genres_harness();
-    drag_slowly(&harness, FIRST_ROW_LABEL_POS, Pos2::new(300.0, 62.0));
+    drag_slowly(
+        &harness,
+        FIRST_ROW_LABEL_POS,
+        Pos2::new(300.0, FIRST_ROW_LABEL_POS.y),
+    );
     assert_single_edit(&harness, 0, genres_fields("Techno\nAmbient"));
 }
 
 #[test]
 fn dragging_a_genre_onto_its_position_has_no_effect() {
     let harness = genres_harness();
-    drag_slowly(&harness, FIRST_ROW_LABEL_POS, Pos2::new(30.0, 62.0));
+    drag_slowly(
+        &harness,
+        FIRST_ROW_LABEL_POS,
+        Pos2::new(30.0, FIRST_ROW_LABEL_POS.y),
+    );
     assert_eq!(0, harness.msg_rx.try_iter().count());
 }
 
@@ -841,7 +850,11 @@ fn genres_are_not_movable_with_a_modified_track_editor_draft() {
     let harness = genres_harness();
     harness.is_draft_modified.set(true);
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    drag_slowly(&harness, FIRST_ROW_LABEL_POS, Pos2::new(300.0, 62.0));
+    drag_slowly(
+        &harness,
+        FIRST_ROW_LABEL_POS,
+        Pos2::new(300.0, FIRST_ROW_LABEL_POS.y),
+    );
     assert_eq!(0, harness.msg_rx.try_iter().count());
 }
 
