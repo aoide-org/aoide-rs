@@ -86,7 +86,7 @@ repos:
           )
   # Format code with oxfmt for supported file types.
   - repo: https://github.com/oxc-project/mirrors-oxfmt
-    rev: v0.81.0
+    rev: v0.82.0
     hooks:
       - id: oxfmt
         types_or:
