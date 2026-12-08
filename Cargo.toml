@@ -79,7 +79,7 @@ tracing = "0.1.44"
 url = "2.5.9"
 uuid = "1.29.3"
 uuid-base32hex = "0.2.1"
-walkdir = "2.5.1"
+walkdir = "3.0.0"
 
 [workspace.lints.rust]
 # Opt-in for allowed-by-default lints (in alphabetical order)
