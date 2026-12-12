@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, BufReader, Read as _},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{anyhow, bail};
@@ -19,7 +19,10 @@ use aoide_core::{
     media::content::{ContentPathConfig, resolver::vfs::VfsResolver},
     util::url::BaseUrl,
 };
-use aoide_core_api::{Pagination, track::search::Filter};
+use aoide_core_api::{
+    Pagination, SortDirection,
+    track::search::{Filter, SortField, SortOrder},
+};
 use aoide_repo::{RecordCollector, ReservableRecordCollector};
 
 use crate::{Error, Result};
@@ -75,6 +78,7 @@ struct TrackFileExporter {
     match_files: MatchFiles,
     source_path_resolver: VfsResolver,
     target_path_resolver: VfsResolver,
+    target_root_path: PathBuf,
     canonical_target_paths: HashSet<PathBuf>,
     outcome: ExportTrackFilesOutcome,
 }
@@ -98,11 +102,16 @@ impl TrackFileExporter {
                 bail!("invalid target root path: {err}");
             }
         };
+        // Same as the root path of the resolver, i.e. normalized from the URL.
+        let target_root_path = target_root_url
+            .to_file_path()
+            .map_err(|()| anyhow!("invalid target root path"))?;
         let target_path_resolver = VfsResolver::with_root_url(target_root_url);
         Ok(Self {
             match_files,
             source_path_resolver,
             target_path_resolver,
+            target_root_path,
             canonical_target_paths: Default::default(),
             outcome: Default::default(),
         })
@@ -183,6 +192,7 @@ impl RecordCollector for TrackFileExporter {
             match_files,
             source_path_resolver,
             target_path_resolver,
+            target_root_path,
             canonical_target_paths,
             outcome:
                 ExportTrackFilesOutcome {
@@ -195,13 +205,32 @@ impl RecordCollector for TrackFileExporter {
         debug_assert!(purged.is_none());
         let source_path = source_path_resolver.build_file_path(content_path);
         let target_path = target_path_resolver.build_file_path(content_path);
-        match export_file_content(*match_files, &source_path, &target_path) {
-            Ok(Some(_exported_file)) => {
-                // Dropping the file handle closes the file.
-                *exported += 1;
-            }
-            Ok(None) => {
-                *skipped += 1;
+        let result = if is_contained_in(&target_path, target_root_path) {
+            export_file_content(*match_files, &source_path, &target_path).and_then(|is_exported| {
+                // Files that could not be recorded as exported must not be purged.
+                let canonical_target_path = target_path.canonicalize()?;
+                Ok((is_exported, canonical_target_path))
+            })
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target path outside of target root directory",
+            ))
+        };
+        match result {
+            Ok((is_exported, canonical_target_path)) => {
+                if is_exported {
+                    *exported += 1;
+                } else {
+                    *skipped += 1;
+                }
+                if !canonical_target_paths.insert(canonical_target_path) {
+                    log::warn!(
+                        "Multiple tracks have been exported to the same target file \
+                         \"{target_path}\"",
+                        target_path = target_path.display()
+                    );
+                }
             }
             Err(error) => {
                 failed.push(ExportTrackFileFailed {
@@ -210,22 +239,23 @@ impl RecordCollector for TrackFileExporter {
                     target_path,
                     error,
                 });
-                return;
-            }
-        }
-        match target_path.canonicalize() {
-            Ok(canonical_target_path) => {
-                debug_assert!(!canonical_target_paths.contains(&canonical_target_path));
-                canonical_target_paths.insert(canonical_target_path);
-            }
-            Err(err) => {
-                log::warn!(
-                    "Failed to canonicalize target path \"{target_path}\": {err}",
-                    target_path = target_path.display()
-                );
             }
         }
     }
+}
+
+/// Check that the path is located within the root directory.
+///
+/// The root directory itself is not considered as contained.
+///
+/// Lexical check without accessing the file system. Rejects any
+/// components that might escape from the root directory.
+fn is_contained_in(path: &Path, root_path: &Path) -> bool {
+    path.strip_prefix(root_path).is_ok_and(|relative_path| {
+        let mut components = relative_path.components().peekable();
+        components.peek().is_some()
+            && components.all(|component| matches!(component, Component::Normal(_)))
+    })
 }
 
 impl ReservableRecordCollector for TrackFileExporter {
@@ -238,9 +268,9 @@ fn export_file_content(
     match_files: MatchFiles,
     source_path: &Path,
     target_path: &Path,
-) -> io::Result<Option<FileHandle>> {
+) -> io::Result<bool> {
     if is_file_content_eq(match_files, source_path, target_path)? {
-        return Ok(None);
+        return Ok(false);
     }
 
     log::info!(
@@ -273,7 +303,8 @@ fn export_file_content(
         Some(true)
     );
 
-    Ok(Some(target_file))
+    // Dropping the file handle closes the file.
+    Ok(true)
 }
 
 pub fn export_files<R>(
@@ -305,63 +336,98 @@ where
         return Err(Error::Other(anyhow!("unsupported config path config")));
     };
     let collection_id = collection_record_header.id;
-    let offset = 0;
     let limit = batch_size.unwrap_or(u64::MAX);
+    // Pagination requires a total order. Content paths are unique within a collection.
+    let order = [SortOrder {
+        field: SortField::ContentPath,
+        direction: SortDirection::Ascending,
+    }];
     let mut exporter = TrackFileExporter::new(match_files, source_path_resolver, target_root_path)
         .map_err(Error::Other)?;
-    let () = loop {
+    let mut offset = 0;
+    loop {
         let pagination = Pagination {
             limit: Some(limit),
             offset: Some(offset),
         };
-        let unordered = &[];
-        crate::track::search::search(
+        let batch_count = crate::track::search::search(
             repo,
             collection_id,
             &pagination,
             filter,
-            unordered,
+            &order,
             &mut exporter,
         )?;
-        let total_count = exporter.outcome.total_count();
-        debug_assert!(offset <= total_count);
-        let batch_count = total_count - offset;
+        let batch_count = u64::try_from(batch_count).map_err(|err| Error::Other(err.into()))?;
         debug_assert!(batch_count <= limit);
-        if batch_count < limit {
+        if batch_count == 0 || batch_count < limit {
+            // Last batch.
             break;
         }
-    };
+        offset += batch_count;
+    }
     let TrackFileExporter {
-        match_files: _,
-        source_path_resolver: _,
-        target_path_resolver: _,
+        target_root_path,
         canonical_target_paths,
-        outcome,
+        mut outcome,
+        ..
     } = exporter;
     // Only purge files if no errors occurred to prevent unintended data loss.
-    let mut outcome = outcome;
     if purge_other_files && outcome.failed.is_empty() {
-        let mut keep_file = |file_path: &Path| match file_path.canonicalize() {
-            Ok(canonical_target_path) => canonical_target_paths.contains(&canonical_target_path),
+        debug_assert!(outcome.purged.is_none());
+        let purged = match target_root_path.canonicalize() {
+            Ok(canonical_target_root_path) => {
+                purge_other_files_in_target(&canonical_target_root_path, &canonical_target_paths)
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Nothing to purge.
+                0
+            }
             Err(err) => {
-                log::warn!(
-                    "Keeping file \"{file_path}\": {err}",
-                    file_path = file_path.display()
-                );
-                true
+                return Err(err.into());
             }
         };
-        debug_assert!(outcome.purged.is_none());
-        outcome.purged = Some(purge_files(target_root_path, &mut keep_file));
+        outcome.purged = Some(purged);
     }
     Ok(outcome)
 }
 
+/// Purge all files in the target root directory that have not been exported.
+fn purge_other_files_in_target(
+    canonical_target_root_path: &Path,
+    canonical_target_paths: &HashSet<PathBuf>,
+) -> u64 {
+    let mut keep_file = |file_path: &Path| match file_path.canonicalize() {
+        Ok(canonical_file_path) => {
+            // Never purge files outside of the target root directory that
+            // are reachable by following symlinks.
+            if !canonical_file_path.starts_with(canonical_target_root_path) {
+                log::debug!(
+                    "Keeping file \"{file_path}\" outside of the target root directory",
+                    file_path = file_path.display()
+                );
+                return true;
+            }
+            canonical_target_paths.contains(&canonical_file_path)
+        }
+        Err(err) => {
+            log::warn!(
+                "Keeping file \"{file_path}\": {err}",
+                file_path = file_path.display()
+            );
+            true
+        }
+    };
+    purge_files(canonical_target_root_path, &mut keep_file)
+}
+
 fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u64 {
+    // Resolve and follow symlinks.
+    const FOLLOW_LINKS: bool = true;
+    // The file type of entries refers to the target when following symlinks.
+    const_assert!(FOLLOW_LINKS);
     let mut purged = 0;
-    // Resolve and follow symlinks
-    let follow_links = true;
-    let walkdir = WalkDir::new(root_path).follow_links(follow_links);
+    let walkdir = WalkDir::new(root_path).follow_links(FOLLOW_LINKS);
     for dir_entry in walkdir {
         let dir_entry = match &dir_entry {
             Ok(dir_entry) => dir_entry,
@@ -371,8 +437,6 @@ fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u
             }
         };
         let file_path = dir_entry.path();
-        // Refers to the target when following symlinks.
-        debug_assert!(follow_links);
         if !dir_entry.file_type().is_file() {
             // Only purge regular files and nothing else.
             log::debug!(
@@ -393,8 +457,34 @@ fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u
                 "Failed to remove file \"{file_path}\": {err}",
                 file_path = file_path.display()
             );
+            continue;
         }
         purged += 1;
     }
     purged
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_contained_in;
+
+    #[test]
+    fn path_is_contained_in_root() {
+        let root = Path::new("/target/root");
+        assert!(is_contained_in(Path::new("/target/root/a/b.mp3"), root));
+        assert!(is_contained_in(Path::new("/target/root/b.mp3"), root));
+        assert!(!is_contained_in(Path::new("/target/root"), root));
+        assert!(!is_contained_in(Path::new("/target/rooted/b.mp3"), root));
+        assert!(!is_contained_in(Path::new("/target/root/../x.mp3"), root));
+        assert!(!is_contained_in(
+            Path::new("/target/root/a/../../x.mp3"),
+            root
+        ));
+        assert!(!is_contained_in(Path::new("/tmp/x.mp3"), root));
+        let mut path = root.to_path_buf();
+        path.push("/tmp/x.mp3");
+        assert!(!is_contained_in(&path, root));
+    }
 }
