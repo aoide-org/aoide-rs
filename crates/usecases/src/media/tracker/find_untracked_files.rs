@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{marker::PhantomData, path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{marker::PhantomData, path::Path, sync::atomic::AtomicBool};
 
 use anyhow::anyhow;
 
@@ -16,8 +16,7 @@ use aoide_core::{
     },
 };
 use aoide_core_api::media::tracker::{
-    Completion, FsTraversalDirectoriesProgress, FsTraversalEntriesProgress, FsTraversalParams,
-    FsTraversalProgress, find_untracked_files::Outcome,
+    Completion, FsTraversalParams, find_untracked_files::Outcome,
 };
 use aoide_media_file::fs::visit::{self, url_from_walkdir_entry};
 use aoide_repo::{
@@ -27,46 +26,7 @@ use aoide_repo::{
 
 use crate::{Error, Result, collection::vfs::RepoContext};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgressEvent {
-    pub elapsed: Duration,
-    pub status: visit::Status,
-    pub progress: FsTraversalProgress,
-}
-
-impl From<visit::ProgressEvent> for ProgressEvent {
-    fn from(from: visit::ProgressEvent) -> Self {
-        let visit::ProgressEvent {
-            started_at,
-            status,
-            progress:
-                visit::Progress {
-                    directories:
-                        visit::DirectoriesProgress {
-                            finished: directories_finished,
-                        },
-                    entries:
-                        visit::EntriesProgress {
-                            skipped: entries_skipped,
-                            finished: entries_finished,
-                        },
-                },
-        } = from;
-        Self {
-            elapsed: started_at.elapsed(),
-            status,
-            progress: FsTraversalProgress {
-                directories: FsTraversalDirectoriesProgress {
-                    finished: directories_finished,
-                },
-                entries: FsTraversalEntriesProgress {
-                    skipped: entries_skipped,
-                    finished: entries_finished,
-                },
-            },
-        }
-    }
-}
+pub use super::FsTraversalProgressEvent as ProgressEvent;
 
 struct AncestorVisitor<'r, Repo> {
     collection_id: CollectionId,

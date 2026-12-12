@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 use anyhow::anyhow;
 use url::Url;
@@ -12,8 +12,7 @@ use aoide_core::{
     util::clock::UtcDateTimeMs,
 };
 use aoide_core_api::media::tracker::{
-    Completion, FsTraversalDirectoriesProgress, FsTraversalEntriesProgress, FsTraversalParams,
-    FsTraversalProgress,
+    Completion, FsTraversalParams,
     scan_directories::{Outcome, Summary},
 };
 use aoide_media_file::fs::{
@@ -28,46 +27,7 @@ use aoide_repo::{
 
 use crate::{Error, Result, collection::vfs::RepoContext};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgressEvent {
-    pub elapsed: Duration,
-    pub status: visit::Status,
-    pub progress: FsTraversalProgress,
-}
-
-impl From<visit::ProgressEvent> for ProgressEvent {
-    fn from(from: visit::ProgressEvent) -> Self {
-        let visit::ProgressEvent {
-            started_at,
-            status,
-            progress:
-                visit::Progress {
-                    directories:
-                        visit::DirectoriesProgress {
-                            finished: directories_finished,
-                        },
-                    entries:
-                        visit::EntriesProgress {
-                            skipped: entries_skipped,
-                            finished: entries_finished,
-                        },
-                },
-        } = from;
-        Self {
-            elapsed: started_at.elapsed(),
-            status,
-            progress: FsTraversalProgress {
-                directories: FsTraversalDirectoriesProgress {
-                    finished: directories_finished,
-                },
-                entries: FsTraversalEntriesProgress {
-                    skipped: entries_skipped,
-                    finished: entries_finished,
-                },
-            },
-        }
-    }
-}
+pub use super::FsTraversalProgressEvent as ProgressEvent;
 
 #[expect(clippy::too_many_lines)] // TODO
 #[expect(clippy::missing_panics_doc)] // Never panics
