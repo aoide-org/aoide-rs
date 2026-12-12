@@ -154,11 +154,8 @@ pub fn hash_directories<
         directory_visitor,
         report_progress_fn,
     )
-    .map(|mut progress_event| {
-        progress_event.try_finish();
-        report_progress_fn(&progress_event);
-        let elapsed = progress_event.elapsed_since_started();
-        let outcome = progress_event.finalize();
+    .map(|progress_event| {
+        let (outcome, elapsed) = progress_event.finish_and_report(report_progress_fn);
         log::info!(
             "Digesting {finished} directories in '{root_path}' took {elapsed} s",
             finished = outcome.progress.directories.finished,

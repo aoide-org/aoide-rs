@@ -149,6 +149,10 @@ pub fn visit_directories<
         .iter()
         .map(|dir_path| resolver.build_file_path(dir_path).into())
         .collect::<Vec<_>>();
+    let mut report_progress_fn = |progress_event: &visit::ProgressEvent| {
+        log::trace!("{progress_event:?}");
+        report_progress_fn(progress_event.clone().into());
+    };
     let completion = visit::visit_directories(
         repo,
         &root_file_path.as_path().into(),
@@ -156,16 +160,10 @@ pub fn visit_directories<
         *max_depth,
         abort_flag,
         &mut directory_visitor,
-        &mut |progress_event| {
-            log::trace!("{progress_event:?}");
-            report_progress_fn(progress_event.clone().into());
-        },
+        &mut report_progress_fn,
     )
-    .map(|mut progress_event| {
-        progress_event.try_finish();
-        report_progress_fn(progress_event.clone().into());
-        let elapsed = progress_event.elapsed_since_started();
-        let outcome = progress_event.finalize();
+    .map(|progress_event| {
+        let (outcome, elapsed) = progress_event.finish_and_report(&mut report_progress_fn);
         log::info!(
             "Finding {num_untracked_dir_entries} untracked directory entries in \
              '{root_file_path}' took {elapsed_secs} s",
@@ -173,14 +171,7 @@ pub fn visit_directories<
             root_file_path = root_file_path.display(),
             elapsed_secs = elapsed.as_secs_f64(),
         );
-        outcome
-    })
-    .map(|outcome| {
-        let visit::Outcome {
-            completion,
-            progress: _,
-        } = outcome;
-        match completion {
+        match outcome.completion {
             visit::Completion::Finished => Completion::Finished,
             visit::Completion::Aborted => Completion::Aborted,
         }

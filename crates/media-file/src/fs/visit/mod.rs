@@ -118,6 +118,21 @@ impl ProgressEvent {
         self.status = Status::Failed;
     }
 
+    /// Finish the progress after the traversal has completed, send a final
+    /// report, and finalize it.
+    ///
+    /// Returns the outcome and the elapsed time since started.
+    #[must_use]
+    pub fn finish_and_report(
+        mut self,
+        report_progress_fn: &mut impl FnMut(&Self),
+    ) -> (Outcome, Duration) {
+        self.try_finish();
+        report_progress_fn(&self);
+        let elapsed = self.elapsed_since_started();
+        (self.finalize(), elapsed)
+    }
+
     #[must_use]
     pub fn finalize(self) -> Outcome {
         let Self {
@@ -228,9 +243,8 @@ where
 /// Visit directories and their entries in depth-first order
 ///
 /// Returns the unfinished progress event that could be finished and
-/// finalized by the caller for reporting, i.e. for sending a final
-/// update after invoking [`ProgressEvent::try_finish()`] and for obtaining
-/// execution statistics by invoking [`ProgressEvent::finalize()`].
+/// finalized by the caller for reporting, i.e. by invoking
+/// [`ProgressEvent::finish_and_report()`].
 pub fn visit_directories<
     C,
     T,
