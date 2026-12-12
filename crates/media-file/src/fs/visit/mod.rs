@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    ops::Not as _,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -18,14 +18,20 @@ use crate::{Error, Result};
 // TODO: Customize the hidden directories filter?
 const HIDDEN_DIR_NAMES: [&str; 2] = [".DS_Store", ".git"];
 
-fn is_hidden_dir_entry(dir_entry: &DirEntry) -> bool {
-    if dir_entry.file_type().is_dir() {
-        return dir_entry
-            .file_name()
-            .to_str()
-            .is_some_and(|dir_name| HIDDEN_DIR_NAMES.contains(&dir_name));
-    }
-    false
+fn is_hidden_dir_name(dir_entry: &DirEntry) -> bool {
+    dir_entry
+        .file_name()
+        .to_str()
+        .is_some_and(|dir_name| HIDDEN_DIR_NAMES.contains(&dir_name))
+}
+
+/// Only directories are filtered, i.e. all files are visited.
+fn is_excluded_dir_entry(dir_entry: &DirEntry, excluded_paths: &[DirPath<'_>]) -> bool {
+    dir_entry.file_type().is_dir()
+        && (is_hidden_dir_name(dir_entry)
+            || excluded_paths
+                .iter()
+                .any(|excluded_path| dir_entry.path().starts_with(excluded_path)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,14 +183,54 @@ pub trait DirectoryVisitor {
     ) -> std::result::Result<AfterAncestorFinished, Self::AfterAncestorFinishedError>;
 }
 
+/// Finish visiting an ancestor directory.
+///
+/// Breaks if the traversal has been aborted by the directory visitor.
+fn finish_ancestor<C, T, V, E1, E2>(
+    context: &mut C,
+    (ancestor_path, ancestor_visitor): (PathBuf, V),
+    directory_visitor: &mut impl DirectoryVisitor<
+        AncestorVisitor = V,
+        AncestorFinished = T,
+        AfterAncestorFinishedError = E2,
+    >,
+    progress_event: &mut ProgressEvent,
+    report_progress_fn: &mut impl FnMut(&ProgressEvent),
+) -> Result<ControlFlow<()>>
+where
+    V: AncestorVisitor<C, T, E1>,
+    E1: Into<Error>,
+    E2: Into<Error>,
+{
+    let ancestor_finished = ancestor_visitor.finish(context).map_err(Into::into)?;
+    log::debug!(
+        "Finalized parent directory: {path}",
+        path = ancestor_path.display()
+    );
+    let after_ancestor_finished = directory_visitor
+        .after_ancestor_finished(&ancestor_path, ancestor_finished)
+        .map_err(Into::into)?;
+    progress_event.progress.directories.finished += 1;
+    match after_ancestor_finished {
+        AfterAncestorFinished::Continue => Ok(ControlFlow::Continue(())),
+        AfterAncestorFinished::Abort => {
+            log::debug!(
+                "Aborting directory tree traversal after finishing parent directory: {path}",
+                path = ancestor_path.display()
+            );
+            progress_event.abort();
+            report_progress_fn(progress_event);
+            Ok(ControlFlow::Break(()))
+        }
+    }
+}
+
 /// Visit directories and their entries in depth-first order
 ///
 /// Returns the unfinished progress event that could be finished and
 /// finalized by the caller for reporting, i.e. for sending a final
 /// update after invoking [`ProgressEvent::try_finish()`] and for obtaining
 /// execution statistics by invoking [`ProgressEvent::finalize()`].
-#[expect(clippy::too_many_lines)] // TODO
-#[expect(clippy::missing_panics_doc)] // Never panics
 pub fn visit_directories<
     C,
     T,
@@ -206,33 +252,73 @@ pub fn visit_directories<
     report_progress_fn: &mut ReportProgressFn,
 ) -> Result<ProgressEvent> {
     let mut progress_event = ProgressEvent::start();
+    match visit_directories_until_finished(
+        context,
+        root_path,
+        excluded_paths,
+        max_depth,
+        abort_flag,
+        directory_visitor,
+        &mut progress_event,
+        report_progress_fn,
+    ) {
+        Ok(()) => Ok(progress_event),
+        Err(err) => {
+            progress_event.fail();
+            report_progress_fn(&progress_event);
+            Err(err)
+        }
+    }
+}
+
+/// Returns early with `Ok(())` if aborted.
+#[expect(clippy::too_many_arguments)]
+fn visit_directories_until_finished<C, T, V, E1, E2>(
+    context: &mut C,
+    root_path: &DirPath<'_>,
+    excluded_paths: &[DirPath<'_>],
+    max_depth: Option<usize>,
+    abort_flag: &AtomicBool,
+    directory_visitor: &mut impl DirectoryVisitor<
+        AncestorVisitor = V,
+        AncestorFinished = T,
+        AfterAncestorFinishedError = E2,
+    >,
+    progress_event: &mut ProgressEvent,
+    report_progress_fn: &mut impl FnMut(&ProgressEvent),
+) -> Result<()>
+where
+    V: AncestorVisitor<C, T, E1>,
+    E1: Into<Error>,
+    E2: Into<Error>,
+{
+    // Stack of (relative path, visitor) with the directory at depth `n` at index `n`.
     // Capacity <= max. expected depth
     let mut ancestor_visitors: Vec<(PathBuf, V)> = Vec::with_capacity(64);
-    // Depth-first traversal to populate ancestors from their child entries
-    let contents_first = false;
     // Resolve and follow symlinks
     let follow_links = true;
-    // Start with root path
-    let min_depth = 0;
     let mut walkdir = WalkDir::new(root_path)
-        .contents_first(contents_first)
+        // Depth-first traversal to populate ancestors from their child entries
+        .contents_first(false)
         .follow_links(follow_links)
-        .min_depth(min_depth); // start with root directory (included)
+        // Start with the root directory (included)
+        .min_depth(0);
     if let Some(max_depth) = max_depth {
         walkdir = walkdir.max_depth(max_depth);
     }
 
-    for dir_entry in walkdir.into_iter().filter_entry(|e| {
-        is_hidden_dir_entry(e).not() && !excluded_paths.iter().any(|p| e.path().starts_with(p))
-    }) {
+    for dir_entry in walkdir
+        .into_iter()
+        .filter_entry(|dir_entry| !is_excluded_dir_entry(dir_entry, excluded_paths))
+    {
         if abort_flag.load(Ordering::Relaxed) {
             log::debug!("Aborting directory tree traversal");
             progress_event.abort();
-            report_progress_fn(&progress_event);
-            return Ok(progress_event);
+            report_progress_fn(progress_event);
+            return Ok(());
         }
 
-        report_progress_fn(&progress_event);
+        report_progress_fn(progress_event);
 
         let dir_entry = match dir_entry {
             Ok(dir_entry) => dir_entry,
@@ -258,82 +344,40 @@ pub fn visit_directories<
                 // Propagate I/O error
                 let io_error = err.into_io_error();
                 debug_assert!(io_error.is_some());
-                progress_event.fail();
-                report_progress_fn(&progress_event);
                 return Err(Error::from(io_error.expect("I/O error")));
             }
         };
 
-        // Get the relative path
-        let relative_path = if dir_entry.depth() == 0 {
-            // Root directory has an empty relative path and no ancestors
-            Path::new("")
-        } else {
-            let Ok(relative_path) = dir_entry.path().strip_prefix(root_path) else {
-                log::warn!(
-                    "Skipping entry with out-of-tree path: {path}",
-                    path = dir_entry.path().display()
-                );
-                // Keep going
-                progress_event.progress.entries.skipped += 1;
-                continue;
-            };
-            debug_assert!(relative_path.is_relative());
+        // Empty for the root directory, i.e. no ancestors
+        let relative_path = dir_entry.relative_path();
 
-            while let Some((ancestor_path, ancestor_visitor)) = ancestor_visitors.last_mut() {
-                if relative_path.starts_with(&ancestor_path) {
-                    // Visit child entry
-                    log::debug!(
-                        "Visiting child entry of {ancestor_path}: {relative_path}",
-                        ancestor_path = ancestor_path.display(),
-                        relative_path = relative_path.display()
-                    );
-                    ancestor_visitor
-                        .visit_dir_entry(context, &dir_entry)
-                        .map_err(|err| {
-                            progress_event.fail();
-                            report_progress_fn(&progress_event);
-                            err.into()
-                        })?;
-                    break;
-                }
-                // Stack unwinding of ancestor
-                let (ancestor_path, ancestor_visitor) =
-                    ancestor_visitors.pop().expect("last ancestor visitor");
-                let ancestor_finished = ancestor_visitor.finish(context).map_err(|err| {
-                    progress_event.fail();
-                    report_progress_fn(&progress_event);
-                    err.into()
-                })?;
-                log::debug!(
-                    "Finalized parent directory: {ancestor_path}",
-                    ancestor_path = ancestor_path.display()
-                );
-                match directory_visitor
-                    .after_ancestor_finished(&ancestor_path, ancestor_finished)
-                    .map_err(|err| {
-                        progress_event.fail();
-                        report_progress_fn(&progress_event);
-                        err.into()
-                    })? {
-                    AfterAncestorFinished::Continue => {
-                        progress_event.progress.directories.finished += 1;
-                    }
-                    AfterAncestorFinished::Abort => {
-                        progress_event.progress.directories.finished += 1;
-                        log::debug!(
-                            "Aborting directory tree traversal after finishing parent directory: \
-                             {path}",
-                            path = ancestor_path.display()
-                        );
-                        progress_event.abort();
-                        report_progress_fn(&progress_event);
-                        return Ok(progress_event);
-                    }
-                }
+        // Stack unwinding of ancestors that are not parents of this entry
+        while ancestor_visitors.len() > dir_entry.depth() {
+            let ancestor = ancestor_visitors.pop().expect("last ancestor visitor");
+            if finish_ancestor(
+                context,
+                ancestor,
+                directory_visitor,
+                progress_event,
+                report_progress_fn,
+            )?
+            .is_break()
+            {
+                return Ok(());
             }
-            relative_path
-        };
+        }
+        if let Some((ancestor_path, ancestor_visitor)) = ancestor_visitors.last_mut() {
+            // Visit child entry
+            debug_assert!(relative_path.starts_with(&ancestor_path));
+            log::debug!(
+                "Visiting child entry of {ancestor_path}: {relative_path}",
+                ancestor_path = ancestor_path.display(),
+                relative_path = relative_path.display()
+            );
+            ancestor_visitor
+                .visit_dir_entry(context, &dir_entry)
+                .map_err(Into::into)?;
+        }
 
         // Checking for `is_dir()` is sufficient when following symlinks
         debug_assert!(follow_links);
@@ -354,37 +398,18 @@ pub fn visit_directories<
     }
 
     // Stack unwinding of remaining ancestors
-    while let Some((ancestor_path, ancestor_visitor)) = ancestor_visitors.pop() {
-        let ancestor_data = ancestor_visitor.finish(context).map_err(|err| {
-            progress_event.fail();
-            report_progress_fn(&progress_event);
-            err.into()
-        })?;
-        log::debug!(
-            "Finalized parent directory: {path}",
-            path = ancestor_path.display()
-        );
-        match directory_visitor
-            .after_ancestor_finished(&ancestor_path, ancestor_data)
-            .map_err(|err| {
-                progress_event.fail();
-                report_progress_fn(&progress_event);
-                err.into()
-            })? {
-            AfterAncestorFinished::Continue => {
-                progress_event.progress.directories.finished += 1;
-            }
-            AfterAncestorFinished::Abort => {
-                progress_event.progress.directories.finished += 1;
-                log::debug!(
-                    "Aborting directory tree traversal after finishing parent directory: {path}",
-                    path = ancestor_path.display()
-                );
-                progress_event.abort();
-                report_progress_fn(&progress_event);
-                return Ok(progress_event);
-            }
+    while let Some(ancestor) = ancestor_visitors.pop() {
+        if finish_ancestor(
+            context,
+            ancestor,
+            directory_visitor,
+            progress_event,
+            report_progress_fn,
+        )?
+        .is_break()
+        {
+            return Ok(());
         }
     }
-    Ok(progress_event)
+    Ok(())
 }
