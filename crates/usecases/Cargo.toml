@@ -38,6 +38,9 @@ same-file = { version = "1.0.6", optional = true }
 url = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 # Feature to enable JavaScript bindings on wasm32-unknown-unknown
 [features]
 default = []

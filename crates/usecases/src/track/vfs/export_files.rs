@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
-    io::{self, BufReader, Read as _},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use same_file::Handle as FileHandle;
 use static_assertions::const_assert;
 use url::Url;
@@ -79,29 +79,51 @@ struct TrackFileExporter {
     source_path_resolver: VfsResolver,
     target_path_resolver: VfsResolver,
     target_root_path: PathBuf,
+    canonical_paths: CanonicalPaths,
     canonical_target_paths: HashSet<PathBuf>,
     outcome: ExportTrackFilesOutcome,
 }
 
+/// Canonicalize file paths efficiently.
+///
+/// The canonical path of a file that is not a symlink is the canonical
+/// path of its parent directory joined with its file name. Only the parent
+/// directories need to be canonicalized, once for all files within them.
+#[derive(Debug, Default)]
+struct CanonicalPaths {
+    parent_dirs: HashMap<PathBuf, PathBuf>,
+}
+
+impl CanonicalPaths {
+    fn canonicalize_file_path(&mut self, path: &Path, is_symlink: bool) -> io::Result<PathBuf> {
+        let (Some(parent_path), Some(file_name), false) =
+            (path.parent(), path.file_name(), is_symlink)
+        else {
+            return path.canonicalize();
+        };
+        let canonical_parent_path =
+            if let Some(canonical_parent_path) = self.parent_dirs.get(parent_path) {
+                canonical_parent_path
+            } else {
+                let canonical_parent_path = parent_path.canonicalize()?;
+                self.parent_dirs
+                    .entry(parent_path.to_path_buf())
+                    .or_insert(canonical_parent_path)
+            };
+        Ok(canonical_parent_path.join(file_name))
+    }
+}
+
 impl TrackFileExporter {
-    #[expect(clippy::manual_let_else)] // Verify that the error is the unit type.
     fn new(
         match_files: MatchFiles,
         source_path_resolver: VfsResolver,
         target_root_path: &Path,
     ) -> anyhow::Result<Self> {
-        let target_root_url = match Url::from_file_path(target_root_path) {
-            Ok(ok) => ok,
-            Err(()) => {
-                bail!("invalid target root path");
-            }
-        };
-        let target_root_url = match BaseUrl::try_autocomplete_from(target_root_url) {
-            Ok(ok) => ok,
-            Err(err) => {
-                bail!("invalid target root path: {err}");
-            }
-        };
+        let target_root_url = Url::from_file_path(target_root_path)
+            .map_err(|()| anyhow!("invalid target root path"))?;
+        let target_root_url = BaseUrl::try_autocomplete_from(target_root_url)
+            .map_err(|err| anyhow!("invalid target root path: {err}"))?;
         // Same as the root path of the resolver, i.e. normalized from the URL.
         let target_root_path = target_root_url
             .to_file_path()
@@ -112,18 +134,57 @@ impl TrackFileExporter {
             source_path_resolver,
             target_path_resolver,
             target_root_path,
+            canonical_paths: Default::default(),
             canonical_target_paths: Default::default(),
             outcome: Default::default(),
         })
     }
 }
 
+/// Chunk size for comparing file contents.
+const COMPARE_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Read until the buffer is full or the end of the file is reached.
+///
+/// Returns the number of bytes read. Only less than the buffer size
+/// at the end of the file.
+fn read_full(reader: &mut impl Read, mut buf: &mut [u8]) -> io::Result<usize> {
+    let buf_len = buf.len();
+    while !buf.is_empty() {
+        match reader.read(buf) {
+            Ok(0) => break,
+            Ok(n) => buf = &mut buf[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(buf_len - buf.len())
+}
+
+fn is_reader_content_eq(mut source: impl Read, mut target: impl Read) -> io::Result<bool> {
+    let mut source_buf = vec![0; COMPARE_CHUNK_SIZE];
+    let mut target_buf = vec![0; COMPARE_CHUNK_SIZE];
+    loop {
+        let source_len = read_full(&mut source, &mut source_buf)?;
+        let target_len = read_full(&mut target, &mut target_buf)?;
+        if source_buf[..source_len] != target_buf[..target_len] {
+            return Ok(false);
+        }
+        if source_len == 0 {
+            // Both files have been read completely.
+            debug_assert_eq!(target_len, 0);
+            return Ok(true);
+        }
+    }
+}
+
+/// Compare the contents of the source file with the target file.
 fn is_file_content_eq(
     match_files: MatchFiles,
-    source_path: &Path,
+    source_handle: &FileHandle,
+    source_metadata: &fs::Metadata,
     target_path: &Path,
 ) -> io::Result<bool> {
-    let source_handle = FileHandle::from_path(source_path)?;
     let target_handle = match FileHandle::from_path(target_path) {
         Ok(target_handle) => target_handle,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -137,49 +198,30 @@ fn is_file_content_eq(
     };
 
     // Check for identity.
-    if source_handle == target_handle {
+    if *source_handle == target_handle {
         // Trivial special case: Same file.
         return Ok(true);
     }
 
-    let source_file = source_handle.as_file();
     let target_file = target_handle.as_file();
-
-    let source_metadata = source_file.metadata()?;
     let target_metadata = target_file.metadata()?;
 
     // Compare file size (fast).
-    let source_size = source_metadata.len();
-    let target_size = target_metadata.len();
-    if source_size != target_size {
+    if source_metadata.len() != target_metadata.len() {
         // The file contents differ.
         return Ok(false);
     }
 
     match match_files {
         MatchFiles::Metadata => {
-            let source_modified = source_metadata.modified()?;
-            let target_modified = target_metadata.modified()?;
-            if source_modified != target_modified {
-                // The file contents might differ.
-                return Ok(false);
-            }
+            // The file contents might differ if modified at different times.
+            Ok(source_metadata.modified()? == target_metadata.modified()?)
         }
         MatchFiles::Content => {
             // Compare file contents (slow).
-            let source_file_reader = BufReader::new(source_file);
-            let target_file_reader = BufReader::new(target_file);
-            for (b1, b2) in source_file_reader.bytes().zip(target_file_reader.bytes()) {
-                if b1? != b2? {
-                    // The file contents differ.
-                    return Ok(false);
-                }
-            }
+            is_reader_content_eq(source_handle.as_file(), target_file)
         }
     }
-
-    // Both file contents are equal.
-    Ok(true)
 }
 
 impl RecordCollector for TrackFileExporter {
@@ -193,6 +235,7 @@ impl RecordCollector for TrackFileExporter {
             source_path_resolver,
             target_path_resolver,
             target_root_path,
+            canonical_paths,
             canonical_target_paths,
             outcome:
                 ExportTrackFilesOutcome {
@@ -208,7 +251,9 @@ impl RecordCollector for TrackFileExporter {
         let result = if is_contained_in(&target_path, target_root_path) {
             export_file_content(*match_files, &source_path, &target_path).and_then(|is_exported| {
                 // Files that could not be recorded as exported must not be purged.
-                let canonical_target_path = target_path.canonicalize()?;
+                let is_symlink = fs::symlink_metadata(&target_path)?.is_symlink();
+                let canonical_target_path =
+                    canonical_paths.canonicalize_file_path(&target_path, is_symlink)?;
                 Ok((is_exported, canonical_target_path))
             })
         } else {
@@ -264,14 +309,21 @@ impl ReservableRecordCollector for TrackFileExporter {
     }
 }
 
+/// Copy the source file to the target file if their contents differ.
+///
+/// Returns `true` if the file has been copied and `false` if skipped.
 fn export_file_content(
     match_files: MatchFiles,
     source_path: &Path,
     target_path: &Path,
 ) -> io::Result<bool> {
-    if is_file_content_eq(match_files, source_path, target_path)? {
+    let source_handle = FileHandle::from_path(source_path)?;
+    let source_metadata = source_handle.as_file().metadata()?;
+    if is_file_content_eq(match_files, &source_handle, &source_metadata, target_path)? {
         return Ok(false);
     }
+    // Close the source file before copying.
+    drop(source_handle);
 
     log::info!(
         "Copy file \"{source_path}\" to \"{target_path}\"",
@@ -283,27 +335,26 @@ fn export_file_content(
     }
     fs::copy(source_path, target_path)?;
 
-    // After successfully copying the file obtaining a handle to it should never fail.
-    let target_file = FileHandle::from_path(target_path)?;
-
     // Adjust the target file's modified timestamp according to that of the source file.
     // Otherwise it might be copied again next time when solely using metadata for matching
-    // file contents.
-    if let Err(err) = fs::File::open(source_path)
-        .and_then(|source_file| source_file.metadata())
-        .and_then(|source_metadata| source_metadata.modified())
-        .and_then(|source_modified| target_file.as_file().set_modified(source_modified))
-    {
+    // file contents. Setting the time stamp requires write access on some platforms.
+    if let Err(err) = source_metadata.modified().and_then(|source_modified| {
+        fs::File::options()
+            .write(true)
+            .open(target_path)
+            .and_then(|target_file| target_file.set_modified(source_modified))
+    }) {
         log::warn!("Failed to set modified time stamp of target file: {err}");
     }
 
     #[cfg(feature = "expensive-debug-assertions")]
     debug_assert_eq!(
-        is_file_content_eq(MatchFiles::Content, source_path, target_path).ok(),
+        fs::File::open(source_path)
+            .and_then(|source_file| is_reader_content_eq(source_file, fs::File::open(target_path)?))
+            .ok(),
         Some(true)
     );
 
-    // Dropping the file handle closes the file.
     Ok(true)
 }
 
@@ -368,6 +419,7 @@ where
     }
     let TrackFileExporter {
         target_root_path,
+        mut canonical_paths,
         canonical_target_paths,
         mut outcome,
         ..
@@ -376,9 +428,11 @@ where
     if purge_other_files && outcome.failed.is_empty() {
         debug_assert!(outcome.purged.is_none());
         let purged = match target_root_path.canonicalize() {
-            Ok(canonical_target_root_path) => {
-                purge_other_files_in_target(&canonical_target_root_path, &canonical_target_paths)
-            }
+            Ok(canonical_target_root_path) => purge_other_files_in_target(
+                &canonical_target_root_path,
+                &mut canonical_paths,
+                &canonical_target_paths,
+            ),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 // Nothing to purge.
                 0
@@ -395,9 +449,28 @@ where
 /// Purge all files in the target root directory that have not been exported.
 fn purge_other_files_in_target(
     canonical_target_root_path: &Path,
+    canonical_paths: &mut CanonicalPaths,
     canonical_target_paths: &HashSet<PathBuf>,
 ) -> u64 {
-    let mut keep_file = |file_path: &Path| match file_path.canonicalize() {
+    let mut keep_file = |dir_entry: &walkdir::DirEntry| {
+        let file_path = dir_entry.path();
+        keep_file_path(
+            file_path,
+            canonical_paths.canonicalize_file_path(file_path, dir_entry.path_is_symlink()),
+            canonical_target_root_path,
+            canonical_target_paths,
+        )
+    };
+    purge_files(canonical_target_root_path, &mut keep_file)
+}
+
+fn keep_file_path(
+    file_path: &Path,
+    canonical_file_path: io::Result<PathBuf>,
+    canonical_target_root_path: &Path,
+    canonical_target_paths: &HashSet<PathBuf>,
+) -> bool {
+    match canonical_file_path {
         Ok(canonical_file_path) => {
             // Never purge files outside of the target root directory that
             // are reachable by following symlinks.
@@ -417,11 +490,10 @@ fn purge_other_files_in_target(
             );
             true
         }
-    };
-    purge_files(canonical_target_root_path, &mut keep_file)
+    }
 }
 
-fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u64 {
+fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&walkdir::DirEntry) -> bool) -> u64 {
     // Resolve and follow symlinks.
     const FOLLOW_LINKS: bool = true;
     // The file type of entries refers to the target when following symlinks.
@@ -445,7 +517,7 @@ fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u
             );
             continue;
         }
-        if keep_file(file_path) {
+        if keep_file(dir_entry) {
             continue;
         }
         log::info!(
@@ -466,9 +538,129 @@ fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{collections::HashSet, fs, path::Path, time::Duration};
 
-    use super::is_contained_in;
+    use super::*;
+
+    #[test]
+    fn reader_content_eq() {
+        let chunk = COMPARE_CHUNK_SIZE;
+        let data = (0..3 * chunk + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect::<Vec<_>>();
+        assert!(is_reader_content_eq(&[][..], &[][..]).unwrap());
+        assert!(is_reader_content_eq(&data[..], &data[..]).unwrap());
+        // Different lengths
+        assert!(!is_reader_content_eq(&data[..], &data[..data.len() - 1]).unwrap());
+        assert!(!is_reader_content_eq(&data[..chunk], &data[..]).unwrap());
+        assert!(!is_reader_content_eq(&[][..], &data[..1]).unwrap());
+        // Same length, different contents in the last chunk.
+        let mut other = data.clone();
+        *other.last_mut().unwrap() ^= 0xff;
+        assert!(!is_reader_content_eq(&data[..], &other[..]).unwrap());
+        // Same length, different contents at a chunk boundary.
+        let mut other = data.clone();
+        other[chunk] ^= 0xff;
+        assert!(!is_reader_content_eq(&data[..], &other[..]).unwrap());
+    }
+
+    #[test]
+    fn canonicalize_file_paths() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let dir_path = root_dir.path().join("a");
+        fs::create_dir(&dir_path).unwrap();
+        let file_path = dir_path.join("b.mp3");
+        fs::write(&file_path, b"b").unwrap();
+        let mut canonical_paths = CanonicalPaths::default();
+        // Canonicalize non-canonical paths.
+        let path = root_dir.path().join("a/../a/b.mp3");
+        for _ in 0..2 {
+            // The 2nd time the canonical parent directory is cached.
+            assert_eq!(
+                file_path.canonicalize().unwrap(),
+                canonical_paths
+                    .canonicalize_file_path(&path, false)
+                    .unwrap()
+            );
+        }
+        #[cfg(unix)]
+        {
+            let link_path = root_dir.path().join("link.mp3");
+            std::os::unix::fs::symlink(&file_path, &link_path).unwrap();
+            assert_eq!(
+                file_path.canonicalize().unwrap(),
+                canonical_paths
+                    .canonicalize_file_path(&link_path, true)
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn export_file_content_copies_only_if_different() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let source_path = source_dir.path().join("track.mp3");
+        let target_path = target_dir.path().join("a/b/track.mp3");
+        fs::write(&source_path, b"content").unwrap();
+        // Set a modified time stamp that differs from the current time.
+        fs::File::options()
+            .write(true)
+            .open(&source_path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+
+        // Missing target file
+        assert!(export_file_content(MatchFiles::Content, &source_path, &target_path).unwrap());
+        assert_eq!(b"content", &fs::read(&target_path).unwrap()[..]);
+        // The modified time stamp of the source file has been applied.
+        assert_eq!(
+            fs::metadata(&source_path).unwrap().modified().unwrap(),
+            fs::metadata(&target_path).unwrap().modified().unwrap()
+        );
+
+        // Unchanged
+        assert!(!export_file_content(MatchFiles::Content, &source_path, &target_path).unwrap());
+        assert!(!export_file_content(MatchFiles::Metadata, &source_path, &target_path).unwrap());
+
+        // Same size, different content
+        fs::write(&target_path, b"CONTENT").unwrap();
+        assert!(export_file_content(MatchFiles::Content, &source_path, &target_path).unwrap());
+        assert_eq!(b"content", &fs::read(&target_path).unwrap()[..]);
+
+        // Same file
+        assert!(!export_file_content(MatchFiles::Content, &source_path, &source_path).unwrap());
+    }
+
+    #[test]
+    fn purge_other_files_keeps_exported_files() {
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root_path = target_dir.path().canonicalize().unwrap();
+        fs::create_dir(target_root_path.join("a")).unwrap();
+        let exported_path = target_root_path.join("a/exported.mp3");
+        let other_path = target_root_path.join("a/other.mp3");
+        fs::write(&exported_path, b"").unwrap();
+        fs::write(&other_path, b"").unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_path = outside_dir.path().join("outside.mp3");
+        fs::write(&outside_path, b"").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside_dir.path(), target_root_path.join("link")).unwrap();
+
+        let canonical_target_paths = HashSet::from([exported_path.clone()]);
+        let purged = purge_other_files_in_target(
+            &target_root_path,
+            &mut CanonicalPaths::default(),
+            &canonical_target_paths,
+        );
+
+        assert_eq!(1, purged);
+        assert!(exported_path.exists());
+        assert!(!other_path.exists());
+        // Files outside of the target root directory are never purged.
+        assert!(outside_path.exists());
+    }
 
     #[test]
     fn path_is_contained_in_root() {

@@ -454,6 +454,7 @@ dependencies = [
  "same-file",
  "semval",
  "static_assertions",
+ "tempfile",
  "thiserror 2.0.21",
  "url",
  "walkdir 3.1.0",
