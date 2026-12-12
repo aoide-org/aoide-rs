@@ -46,10 +46,4 @@ tempfile = "3.27.0"
 default = []
 js = ["aoide-repo/js"]
 expensive-debug-assertions = []
-media-file = [
-  "dep:aoide-media-file",
-  "dep:blake3",
-  "dep:same-file",
-  "dep:url",
-  "dep:walkdir",
-]
+media-file = ["dep:aoide-media-file", "dep:blake3", "dep:same-file", "dep:url", "dep:walkdir"]
