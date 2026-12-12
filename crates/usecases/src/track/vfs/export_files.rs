@@ -371,17 +371,9 @@ fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&Path) -> bool) -> u
             }
         };
         let file_path = dir_entry.path();
-        let metadata = match dir_entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(err) => {
-                log::warn!(
-                    "Failed to read metadata for directory entry \"{file_path}\": {err}",
-                    file_path = file_path.display()
-                );
-                continue;
-            }
-        };
-        if !metadata.is_file() {
+        // Refers to the target when following symlinks.
+        debug_assert!(follow_links);
+        if !dir_entry.file_type().is_file() {
             // Only purge regular files and nothing else.
             log::debug!(
                 "Ignore directory entry for \"{file_path}\"",
