@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    fs, io, marker::PhantomData, path::Path, result::Result as StdResult, sync::atomic::AtomicBool,
-    time::SystemTime,
+    io, marker::PhantomData, path::Path, result::Result as StdResult, sync::atomic::AtomicBool,
 };
 
 use digest::Digest;
@@ -19,7 +18,7 @@ use super::visit::{
 };
 use crate::{Error, Result};
 
-/// Fingerprint file metadata for detecting changes on the file.
+/// Fingerprint file metadata for detecting changes on the file
 /// system.
 ///
 /// Only considers properties that are supposed to change when
@@ -35,55 +34,7 @@ use crate::{Error, Result};
 ///  - Permissions
 ///
 /// The file name is considered by the outer context.
-pub fn digest_fs_metadata_for_detecting_changes<D: Digest>(
-    digest: &mut D,
-    fs_metadata: &fs::Metadata,
-) {
-    digest_metadata_for_detecting_changes(digest, fs_metadata);
-}
-
-/// Common accessors of [`fs::Metadata`] and [`walkdir::Metadata`].
-trait MetadataForDetectingChanges {
-    fn is_file(&self) -> bool;
-    fn is_dir(&self) -> bool;
-    fn is_symlink(&self) -> bool;
-    fn len(&self) -> u64;
-    fn created(&self) -> io::Result<SystemTime>;
-    fn modified(&self) -> io::Result<SystemTime>;
-}
-
-macro_rules! impl_metadata_for_detecting_changes {
-    ($ty:ty) => {
-        impl MetadataForDetectingChanges for $ty {
-            fn is_file(&self) -> bool {
-                self.file_type().is_file()
-            }
-            fn is_dir(&self) -> bool {
-                self.file_type().is_dir()
-            }
-            fn is_symlink(&self) -> bool {
-                self.file_type().is_symlink()
-            }
-            fn len(&self) -> u64 {
-                <$ty>::len(self)
-            }
-            fn created(&self) -> io::Result<SystemTime> {
-                <$ty>::created(self)
-            }
-            fn modified(&self) -> io::Result<SystemTime> {
-                <$ty>::modified(self)
-            }
-        }
-    };
-}
-
-impl_metadata_for_detecting_changes!(fs::Metadata);
-impl_metadata_for_detecting_changes!(walkdir::Metadata);
-
-fn digest_metadata_for_detecting_changes<D: Digest>(
-    digest: &mut D,
-    metadata: &impl MetadataForDetectingChanges,
-) {
+fn digest_metadata_for_detecting_changes<D: Digest>(digest: &mut D, metadata: &walkdir::Metadata) {
     // File type
     let mut flags = 0u8;
     if metadata.is_file() {
@@ -105,15 +56,6 @@ fn digest_metadata_for_detecting_changes<D: Digest>(
     if let Ok(modified) = metadata.modified() {
         digest_system_time(digest, modified);
     }
-}
-
-pub fn digest_dir_entry_for_detecting_changes<D: Digest>(
-    digest: &mut D,
-    dir_entry: &fs::DirEntry,
-) -> io::Result<()> {
-    digest_fs_metadata_for_detecting_changes(digest, &dir_entry.metadata()?);
-    digest_os_str(digest, &dir_entry.file_name());
-    Ok(())
 }
 
 pub fn digest_walkdir_entry_for_detecting_changes<D: Digest>(
