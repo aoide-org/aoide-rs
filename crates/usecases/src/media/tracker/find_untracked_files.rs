@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{marker::PhantomData, path::Path, sync::atomic::AtomicBool};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 use anyhow::anyhow;
 
@@ -28,27 +28,14 @@ use crate::{Error, Result, collection::vfs::RepoContext};
 
 pub use super::FsTraversalProgressEvent as ProgressEvent;
 
-struct AncestorVisitor<'r, Repo> {
+struct AncestorVisitor<'r> {
     collection_id: CollectionId,
     content_path_resolver: &'r VfsResolver,
     content_paths: Vec<ContentPath<'static>>,
-    _repo_marker: PhantomData<Repo>,
-}
-
-impl<'r, Repo> AncestorVisitor<'r, Repo> {
-    #[must_use]
-    const fn new(collection_id: CollectionId, content_path_resolver: &'r VfsResolver) -> Self {
-        Self {
-            collection_id,
-            content_path_resolver,
-            content_paths: Vec::new(),
-            _repo_marker: PhantomData,
-        }
-    }
 }
 
 impl<Repo> visit::AncestorVisitor<Repo, Vec<ContentPath<'static>>, anyhow::Error>
-    for AncestorVisitor<'_, Repo>
+    for AncestorVisitor<'_>
 where
     Repo: MediaTrackerRepo,
 {
@@ -79,35 +66,23 @@ where
     }
 }
 
-struct DirectoryVisitor<'a, Repo> {
+struct DirectoryVisitor<'a> {
     collection_id: CollectionId,
     resolver: &'a RemappingVfsResolver,
     content_paths: Vec<ContentPath<'static>>,
-    repo: PhantomData<Repo>,
 }
 
-impl<'a, Repo> DirectoryVisitor<'a, Repo> {
-    fn new(collection_id: CollectionId, resolver: &'a RemappingVfsResolver) -> Self {
-        Self {
-            collection_id,
-            resolver,
-            content_paths: Default::default(),
-            repo: PhantomData,
-        }
-    }
-
-    fn finish(self) -> Vec<ContentPath<'static>> {
-        self.content_paths
-    }
-}
-
-impl<'a, Repo> aoide_media_file::fs::visit::DirectoryVisitor for DirectoryVisitor<'a, Repo> {
-    type AncestorVisitor = AncestorVisitor<'a, Repo>;
+impl<'a> visit::DirectoryVisitor for DirectoryVisitor<'a> {
+    type AncestorVisitor = AncestorVisitor<'a>;
     type AncestorFinished = Vec<ContentPath<'static>>;
     type AfterAncestorFinishedError = anyhow::Error;
 
     fn new_ancestor_visitor(&mut self, _dir_entry: &walkdir::DirEntry) -> Self::AncestorVisitor {
-        AncestorVisitor::new(self.collection_id, self.resolver.canonical_resolver())
+        AncestorVisitor {
+            collection_id: self.collection_id,
+            content_path_resolver: self.resolver.canonical_resolver(),
+            content_paths: Vec::new(),
+        }
     }
 
     fn after_ancestor_finished(
@@ -143,7 +118,11 @@ pub fn visit_directories<
             "unsupported path kind: {path_kind:?}"
         )));
     };
-    let mut directory_visitor = DirectoryVisitor::new(collection_ctx.record_id, resolver);
+    let mut directory_visitor = DirectoryVisitor {
+        collection_id: collection_ctx.record_id,
+        resolver,
+        content_paths: Vec::new(),
+    };
     let root_file_path = resolver.build_file_path(resolver.root_path());
     let excluded_paths = excluded_paths
         .iter()
@@ -176,7 +155,7 @@ pub fn visit_directories<
             visit::Completion::Aborted => Completion::Aborted,
         }
     })?;
-    let content_paths = directory_visitor.finish();
+    let content_paths = directory_visitor.content_paths;
     let (root_url, root_path) = collection_ctx
         .content_path
         .resolver
