@@ -6,6 +6,7 @@ use std::{
 };
 
 use digest::Digest;
+use walkdir::cursor::{CursorEntry, DirEntry};
 
 use aoide_core::{
     media::{digest_os_str, digest_system_time, digest_u64},
@@ -58,11 +59,22 @@ fn digest_metadata_for_detecting_changes<D: Digest>(digest: &mut D, metadata: &w
     }
 }
 
-pub fn digest_walkdir_entry_for_detecting_changes<D: Digest>(
+/// Fingerprint a directory entry for detecting changes.
+///
+/// Symlinks are followed when reading the metadata.
+pub fn digest_cursor_entry_for_detecting_changes<D: Digest>(
     digest: &mut D,
-    dir_entry: &walkdir::DirEntry,
+    entry: &CursorEntry<'_>,
 ) -> io::Result<()> {
-    digest_metadata_for_detecting_changes(digest, &dir_entry.metadata()?);
+    let dir_entry = entry.dir_entry();
+    // Prefer reading the metadata relative to the open parent directory
+    // instead of resolving the whole path again.
+    let metadata = if let Some(parent_dir) = entry.parent() {
+        parent_dir.metadata(dir_entry.file_name())?
+    } else {
+        walkdir::metadata(dir_entry.path())?
+    };
+    digest_metadata_for_detecting_changes(digest, &metadata);
     digest_os_str(digest, dir_entry.file_name());
     Ok(())
 }
@@ -73,8 +85,8 @@ pub struct AncestorDigest<D> {
 }
 
 impl<D: Digest> AncestorVisitor<(), digest::Output<D>, Error> for AncestorDigest<D> {
-    fn visit_dir_entry(&mut self, (): &mut (), dir_entry: &walkdir::DirEntry) -> Result<()> {
-        digest_walkdir_entry_for_detecting_changes(&mut self.digest, dir_entry).map_err(Into::into)
+    fn visit_dir_entry(&mut self, (): &mut (), entry: &CursorEntry<'_>) -> Result<()> {
+        digest_cursor_entry_for_detecting_changes(&mut self.digest, entry).map_err(Into::into)
     }
 
     fn finish(self, (): &mut ()) -> Result<digest::Output<D>> {
@@ -113,7 +125,7 @@ where
     type AncestorFinished = digest::Output<D>;
     type AfterAncestorFinishedError = Error;
 
-    fn new_ancestor_visitor(&mut self, _dir_entry: &walkdir::DirEntry) -> Self::AncestorVisitor {
+    fn new_ancestor_visitor(&mut self, _dir_entry: &DirEntry<'_>) -> Self::AncestorVisitor {
         let digest = (self.new_digest_fn)();
         AncestorDigest { digest }
     }

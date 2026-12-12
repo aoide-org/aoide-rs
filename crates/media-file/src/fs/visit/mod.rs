@@ -9,16 +9,28 @@ use std::{
 };
 
 use url::Url;
-use walkdir::{DirEntry, WalkDir};
+use walkdir::cursor::{Cursor, CursorEntry, DirEntry};
 
 use aoide_core::util::fs::DirPath;
 
 use crate::{Error, Result};
 
+/// Minimum time between two progress reports while traversing.
+///
+/// Progress is reported for each entry if this interval has elapsed since
+/// the last report. Final reports are always sent.
+const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Resolve and follow symlinks.
+///
+/// The file type of entries then refers to the target of a followed symlink.
+const FOLLOW_LINKS: bool = true;
+const _: () = assert!(FOLLOW_LINKS, "required for detecting directories");
+
 /// Only directories are filtered, i.e. all files are visited.
 ///
 /// Hidden directories are skipped, except for the root directory.
-fn is_excluded_dir_entry(dir_entry: &DirEntry, excluded_paths: &[DirPath<'_>]) -> bool {
+fn is_excluded_dir_entry(dir_entry: &DirEntry<'_>, excluded_paths: &[DirPath<'_>]) -> bool {
     dir_entry.file_type().is_dir()
         && (dir_entry.depth() > 0 && dir_entry.is_hidden()
             || excluded_paths
@@ -155,7 +167,7 @@ impl ProgressEvent {
 /// [`DirEntry::file_type()`] refers to the target of a followed symlink.
 #[expect(clippy::missing_panics_doc)] // Never panics
 #[must_use]
-pub fn url_from_walkdir_entry(dir_entry: &DirEntry) -> Url {
+pub fn url_from_walkdir_entry(dir_entry: &DirEntry<'_>) -> Url {
     if dir_entry.file_type().is_dir() {
         Url::from_directory_path(dir_entry.path())
     } else {
@@ -165,10 +177,14 @@ pub fn url_from_walkdir_entry(dir_entry: &DirEntry) -> Url {
 }
 
 pub trait AncestorVisitor<C, T, E> {
+    /// Visit a child entry of the ancestor directory.
+    ///
+    /// The entry provides a handle to its parent directory for
+    /// accessing the file system relative to it.
     fn visit_dir_entry(
         &mut self,
         context: &mut C,
-        dir_entry: &walkdir::DirEntry,
+        entry: &CursorEntry<'_>,
     ) -> std::result::Result<(), E>;
 
     /// Finish visiting the entries of the ancestor directory.
@@ -181,7 +197,7 @@ pub trait DirectoryVisitor {
     type AfterAncestorFinishedError;
 
     #[must_use]
-    fn new_ancestor_visitor(&mut self, dir_entry: &walkdir::DirEntry) -> Self::AncestorVisitor;
+    fn new_ancestor_visitor(&mut self, dir_entry: &DirEntry<'_>) -> Self::AncestorVisitor;
 
     fn after_ancestor_finished(
         &mut self,
@@ -277,6 +293,29 @@ pub fn visit_directories<
     }
 }
 
+/// Skip entries that would cause a cycle and propagate all other errors.
+fn skip_entry_on_cycle(err: walkdir::Error) -> Result<()> {
+    if let Some(loop_ancestor) = err.loop_ancestor() {
+        log::info!(
+            "Cycle detected while visiting directory: {path}",
+            path = loop_ancestor.display()
+        );
+        return Ok(());
+    }
+    debug_assert!(err.io_error().is_some());
+    debug_assert!(err.path().is_some());
+    if let Some(path) = err.path() {
+        // The actual path is probably not mentioned in the I/O error
+        // and should be logged here.
+        // TODO: Propagate the path with the I/O error instead of only
+        // logging it here
+        log::warn!("Failed to visit directory: {path}", path = path.display());
+    }
+    let io_error = err.into_io_error();
+    debug_assert!(io_error.is_some());
+    Err(Error::from(io_error.expect("I/O error")))
+}
+
 /// Returns early with `Ok(())` if aborted.
 #[expect(clippy::too_many_arguments)]
 fn visit_directories_until_finished<C, T, V, E1, E2>(
@@ -301,22 +340,19 @@ where
     // Stack of (relative path, visitor) with the directory at depth `n` at index `n`.
     // Capacity <= max. expected depth
     let mut ancestor_visitors: Vec<(PathBuf, V)> = Vec::with_capacity(64);
-    // Resolve and follow symlinks
-    let follow_links = true;
-    let mut walkdir = WalkDir::new(root_path)
+    let mut cursor = Cursor::builder()
         // Depth-first traversal to populate ancestors from their child entries
         .contents_first(false)
-        .follow_links(follow_links)
+        .follow_links(FOLLOW_LINKS)
         // Start with the root directory (included)
         .min_depth(0);
     if let Some(max_depth) = max_depth {
-        walkdir = walkdir.max_depth(max_depth);
+        cursor = cursor.max_depth(max_depth);
     }
+    let mut cursor = cursor.build(root_path.to_path_buf());
+    let mut next_report_at = Instant::now();
 
-    for dir_entry in walkdir
-        .into_iter()
-        .filter_entry(|dir_entry| !is_excluded_dir_entry(dir_entry, excluded_paths))
-    {
+    while let Some(entry) = cursor.next() {
         if abort_flag.load(Ordering::Relaxed) {
             log::debug!("Aborting directory tree traversal");
             progress_event.abort();
@@ -324,35 +360,30 @@ where
             return Ok(());
         }
 
-        report_progress_fn(progress_event);
+        let now = Instant::now();
+        if now >= next_report_at {
+            report_progress_fn(progress_event);
+            next_report_at = now + PROGRESS_REPORT_INTERVAL;
+        }
 
-        let dir_entry = match dir_entry {
-            Ok(dir_entry) => dir_entry,
+        let entry = match entry {
+            Ok(entry) => entry,
             Err(err) => {
-                if let Some(loop_ancestor) = err.loop_ancestor() {
-                    log::info!(
-                        "Cycle detected while visiting directory: {path}",
-                        path = loop_ancestor.display()
-                    );
-                    // Skip and continue
-                    progress_event.progress.entries.skipped += 1;
-                    continue;
-                }
-                debug_assert!(err.io_error().is_some());
-                debug_assert!(err.path().is_some());
-                if let Some(path) = err.path() {
-                    // The actual path is probably not mentioned in the I/O error
-                    // and should be logged here.
-                    // TODO: Propagate the path with the I/O error instead of only
-                    // logging it here
-                    log::warn!("Failed to visit directory: {path}", path = path.display());
-                }
-                // Propagate I/O error
-                let io_error = err.into_io_error();
-                debug_assert!(io_error.is_some());
-                return Err(Error::from(io_error.expect("I/O error")));
+                skip_entry_on_cycle(err)?;
+                progress_event.progress.entries.skipped += 1;
+                continue;
             }
         };
+        let dir_entry = entry.dir_entry();
+
+        if is_excluded_dir_entry(dir_entry, excluded_paths) {
+            log::debug!(
+                "Skipping excluded directory: {path}",
+                path = dir_entry.path().display()
+            );
+            cursor.skip_current_dir();
+            continue;
+        }
 
         // Empty for the root directory, i.e. no ancestors
         let relative_path = dir_entry.relative_path();
@@ -381,18 +412,17 @@ where
                 relative_path = relative_path.display()
             );
             ancestor_visitor
-                .visit_dir_entry(context, &dir_entry)
+                .visit_dir_entry(context, &entry)
                 .map_err(Into::into)?;
         }
 
         // Checking for `is_dir()` is sufficient when following symlinks
-        debug_assert!(follow_links);
         if dir_entry.file_type().is_dir() {
             log::debug!(
                 "Adding parent directory: {path}",
                 path = relative_path.display()
             );
-            let ancestor_visitor = directory_visitor.new_ancestor_visitor(&dir_entry);
+            let ancestor_visitor = directory_visitor.new_ancestor_visitor(dir_entry);
             ancestor_visitors.push((relative_path.to_path_buf(), ancestor_visitor));
         } else {
             log::debug!(
@@ -419,3 +449,6 @@ where
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

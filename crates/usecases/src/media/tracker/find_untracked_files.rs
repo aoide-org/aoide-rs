@@ -5,6 +5,8 @@ use std::{path::Path, sync::atomic::AtomicBool};
 
 use anyhow::anyhow;
 
+use walkdir::cursor::{CursorEntry, DirEntry};
+
 use aoide_core::{
     CollectionUid,
     media::content::{
@@ -39,11 +41,8 @@ impl<Repo> visit::AncestorVisitor<Repo, Vec<ContentPath<'static>>, anyhow::Error
 where
     Repo: MediaTrackerRepo,
 {
-    fn visit_dir_entry(
-        &mut self,
-        _repo: &mut Repo,
-        dir_entry: &walkdir::DirEntry,
-    ) -> anyhow::Result<()> {
+    fn visit_dir_entry(&mut self, _repo: &mut Repo, entry: &CursorEntry<'_>) -> anyhow::Result<()> {
+        let dir_entry = entry.dir_entry();
         // Symlinks are followed, i.e. the file type refers to the target.
         if dir_entry.file_type().is_dir() {
             // Skip directories.
@@ -77,7 +76,7 @@ impl<'a> visit::DirectoryVisitor for DirectoryVisitor<'a> {
     type AncestorFinished = Vec<ContentPath<'static>>;
     type AfterAncestorFinishedError = anyhow::Error;
 
-    fn new_ancestor_visitor(&mut self, _dir_entry: &walkdir::DirEntry) -> Self::AncestorVisitor {
+    fn new_ancestor_visitor(&mut self, _dir_entry: &DirEntry<'_>) -> Self::AncestorVisitor {
         AncestorVisitor {
             collection_id: self.collection_id,
             content_path_resolver: self.resolver.canonical_resolver(),
