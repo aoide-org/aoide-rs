@@ -15,20 +15,12 @@ use aoide_core::util::fs::DirPath;
 
 use crate::{Error, Result};
 
-// TODO: Customize the hidden directories filter?
-const HIDDEN_DIR_NAMES: [&str; 2] = [".DS_Store", ".git"];
-
-fn is_hidden_dir_name(dir_entry: &DirEntry) -> bool {
-    dir_entry
-        .file_name()
-        .to_str()
-        .is_some_and(|dir_name| HIDDEN_DIR_NAMES.contains(&dir_name))
-}
-
 /// Only directories are filtered, i.e. all files are visited.
+///
+/// Hidden directories are skipped, except for the root directory.
 fn is_excluded_dir_entry(dir_entry: &DirEntry, excluded_paths: &[DirPath<'_>]) -> bool {
     dir_entry.file_type().is_dir()
-        && (is_hidden_dir_name(dir_entry)
+        && (dir_entry.depth() > 0 && dir_entry.is_hidden()
             || excluded_paths
                 .iter()
                 .any(|excluded_path| dir_entry.path().starts_with(excluded_path)))
