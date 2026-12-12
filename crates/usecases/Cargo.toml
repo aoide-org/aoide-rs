@@ -22,7 +22,6 @@ bitflags.workspace = true
 digest.workspace = true
 log.workspace = true
 nonicle.workspace = true
-same-file = "1.0.6"
 semval.workspace = true
 static_assertions.workspace = true
 thiserror.workspace = true
@@ -35,6 +34,7 @@ aoide-repo.workspace = true
 # Workspace dependencies (optional): media-file
 aoide-media-file = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
+same-file = { version = "1.0.6", optional = true }
 url = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }
 
@@ -43,4 +43,10 @@ walkdir = { workspace = true, optional = true }
 default = []
 js = ["aoide-repo/js"]
 expensive-debug-assertions = []
-media-file = ["dep:aoide-media-file", "dep:blake3", "dep:url", "dep:walkdir"]
+media-file = [
+  "dep:aoide-media-file",
+  "dep:blake3",
+  "dep:same-file",
+  "dep:url",
+  "dep:walkdir",
+]
