@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    fs::read_link,
     ops::Not as _,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -137,17 +136,19 @@ impl ProgressEvent {
     }
 }
 
+/// Build a file or directory URL from an entry.
+///
+/// The entry is expected to be visited with symlinks resolved, i.e. its
+/// [`DirEntry::file_type()`] refers to the target of a followed symlink.
 #[expect(clippy::missing_panics_doc)] // Never panics
-pub fn url_from_walkdir_entry(dir_entry: &walkdir::DirEntry) -> anyhow::Result<Url> {
-    let url = if dir_entry.file_type().is_dir()
-        || dir_entry.path_is_symlink() && read_link(dir_entry.path())?.is_dir()
-    {
+#[must_use]
+pub fn url_from_walkdir_entry(dir_entry: &DirEntry) -> Url {
+    if dir_entry.file_type().is_dir() {
         Url::from_directory_path(dir_entry.path())
     } else {
         Url::from_file_path(dir_entry.path())
     }
-    .expect("URL");
-    Ok(url)
+    .expect("URL")
 }
 
 pub trait AncestorVisitor<C, T, E> {

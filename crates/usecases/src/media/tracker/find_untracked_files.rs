@@ -57,15 +57,17 @@ where
         _repo: &mut Repo,
         dir_entry: &walkdir::DirEntry,
     ) -> anyhow::Result<()> {
-        let url = url_from_walkdir_entry(dir_entry)?;
+        // Symlinks are followed, i.e. the file type refers to the target.
+        if dir_entry.file_type().is_dir() {
+            // Skip directories.
+            return Ok(());
+        }
+        let url = url_from_walkdir_entry(dir_entry);
         let content_path = self
             .content_path_resolver
             .resolve_path_from_url(&url)?
             .ok_or_else(|| anyhow!("unresolved URL: {url}"))?;
-        if content_path.is_directory() {
-            // Skip directories.
-            return Ok(());
-        }
+        debug_assert!(!content_path.is_directory());
         // All files of the directory are checked at once when finished.
         self.content_paths.push(content_path);
         Ok(())
