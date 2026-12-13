@@ -19,10 +19,10 @@ use crate::{
 
 use super::{
     Action, CloseState, CollectionAction, EditorSettingsAction, Event, LibraryAction, Message,
-    MessageSender, Model, ModelMode, MusicDirSelection, MusicDirectoryAction, TagCloud,
-    TagCloudAction, TrackEditAction, TrackEditor, TrackEditorState, TrackListColumnsAction,
-    TrackSearchAction, TrackSearchEdit, TrackSearchMode, TrackSelection, TrackSelectionAction,
-    TrackSelectionState, ViewSettingsAction,
+    MessageSender, Model, ModelMode, MusicDirSelection, MusicDirectoryAction, PlaylistAction,
+    PlaylistEditor, TagCloud, TagCloudAction, TrackEditAction, TrackEditor, TrackEditorState,
+    TrackListColumnsAction, TrackSearchAction, TrackSearchEdit, TrackSearchMode, TrackSelection,
+    TrackSelectionAction, TrackSelectionState, ViewSettingsAction,
     message::{
         ExportUnsynchronizedTracksAction, MediaTrackerAction, MediaTrackerDirListAction,
         MediaTrackerSyncAction, PendingEditsAction, RevertUnsynchronizedTracksAction,
@@ -69,6 +69,7 @@ impl UpdateContext<'_> {
             Action::ViewSettings(action) => self.on_view_settings_action(ctx, action),
             Action::PendingEdits(action) => self.on_pending_edits_action(ctx, action),
             Action::TagCloud(action) => self.on_tag_cloud_action(action),
+            Action::Playlist(action) => self.on_playlist_action(action),
         };
         if matches!(action_effect, ActionEffect::Unchanged) {
             return;
@@ -148,6 +149,51 @@ impl UpdateContext<'_> {
                 if mdl.tag_cloud.take().is_none() {
                     return ActionEffect::Unchanged;
                 }
+                ActionEffect::Changed
+            }
+        }
+    }
+
+    fn on_playlist_action(&mut self, action: PlaylistAction) -> ActionEffect {
+        let Self { rt, msg_tx, mdl } = self;
+        match action {
+            PlaylistAction::Open => {
+                if mdl.playlist_editor.is_some() {
+                    return ActionEffect::Unchanged;
+                }
+                let mut playlist_editor = PlaylistEditor::new();
+                refresh_playlist_editor(rt, msg_tx, &mdl.library, &mut playlist_editor);
+                mdl.playlist_editor = Some(playlist_editor);
+                ActionEffect::Changed
+            }
+            PlaylistAction::Close => {
+                if mdl.playlist_editor.take().is_none() {
+                    return ActionEffect::Unchanged;
+                }
+                ActionEffect::Changed
+            }
+            action => {
+                let Some(playlist_editor) = &mut mdl.playlist_editor else {
+                    log::info!("Discarding playlist action without playlists: {action:?}");
+                    return ActionEffect::Unchanged;
+                };
+                if !sync_playlist_editor_collection(&mdl.library, playlist_editor) {
+                    // The playlists of the previous collection must not be modified.
+                    log::info!("Discarding playlist action for another collection: {action:?}");
+                    refresh_playlist_editor(rt, msg_tx, &mdl.library, playlist_editor);
+                    return ActionEffect::Changed;
+                }
+                let Some((operation, selected_uid)) = playlist_editor.operation(action) else {
+                    return ActionEffect::Unchanged;
+                };
+                spawn_playlist_task(
+                    rt,
+                    msg_tx,
+                    &mdl.library,
+                    playlist_editor,
+                    operation,
+                    selected_uid,
+                );
                 ActionEffect::Changed
             }
         }
@@ -747,6 +793,10 @@ impl UpdateContext<'_> {
     }
 
     fn on_library_event(&mut self, ctx: &Context, event: library::Event) {
+        let is_collection_state_changed = matches!(
+            event,
+            library::Event::Collection(library::collection::Event::StateChanged)
+        );
         let is_modified_track_count_outdated = match &event {
             library::Event::Collection(library::collection::Event::StateChanged)
             | library::Event::MusicDirSyncFinished(_)
@@ -764,13 +814,24 @@ impl UpdateContext<'_> {
             refresh_modified_track_count(self.rt, self.msg_tx, self.mdl);
             ctx.request_repaint();
         }
-        // The tags might have changed. Edits of multiple tracks are
-        // applied one by one and only the last one needs to be awaited.
-        if is_modified_track_count_outdated
-            && self.mdl.active_track_writes == 0
-            && let Some(tag_cloud) = &mut self.mdl.tag_cloud
+        // The tags and track labels might have changed. Edits of multiple
+        // tracks are applied one by one and only the last one needs to be
+        // awaited. A changed collection must not wait for track writes.
+        if is_collection_state_changed
+            || (is_modified_track_count_outdated && self.mdl.active_track_writes == 0)
         {
-            refresh_tag_cloud(self.rt, self.msg_tx, &self.mdl.library, tag_cloud);
+            let Model {
+                library,
+                tag_cloud,
+                playlist_editor,
+                ..
+            } = &mut *self.mdl;
+            if let Some(tag_cloud) = tag_cloud {
+                refresh_tag_cloud(self.rt, self.msg_tx, library, tag_cloud);
+            }
+            if let Some(playlist_editor) = playlist_editor {
+                refresh_playlist_editor(self.rt, self.msg_tx, library, playlist_editor);
+            }
         }
     }
 
@@ -838,6 +899,9 @@ impl UpdateContext<'_> {
             }
             library::Event::TagLabelsCounted { request_id, result } => {
                 on_library_tag_labels_counted(ctx, tag_cloud.as_mut(), request_id, result);
+            }
+            library::Event::PlaylistTaskFinished(outcome) => {
+                on_library_playlist_task_finished(ctx, rt, msg_tx, mdl, *outcome);
             }
             library::Event::MusicDirSyncProgress(progress) => {
                 on_library_music_dir_sync_progress(mode, progress);
@@ -977,6 +1041,106 @@ fn on_library_tag_labels_counted(
     if tag_cloud.finish_loading(request_id, result) {
         ctx.request_repaint();
     }
+}
+
+fn on_library_playlist_task_finished(
+    ctx: &Context,
+    rt: &tokio::runtime::Handle,
+    msg_tx: &MessageSender,
+    mdl: &mut Model,
+    outcome: library::playlist::Outcome,
+) {
+    let Model {
+        library,
+        playlist_editor,
+        ..
+    } = mdl;
+    let Some(playlist_editor) = playlist_editor else {
+        return;
+    };
+    if !playlist_editor.finish_request(outcome) {
+        return;
+    }
+    // The finished task might have loaded the playlists before the
+    // tracks have been modified.
+    if playlist_editor.take_deferred_refresh() {
+        refresh_playlist_editor(rt, msg_tx, library, playlist_editor);
+    }
+    ctx.request_repaint();
+}
+
+/// Execute an operation on playlists and reload them afterwards.
+fn spawn_playlist_task(
+    rt: &tokio::runtime::Handle,
+    msg_tx: &MessageSender,
+    library: &Library,
+    playlist_editor: &mut PlaylistEditor,
+    operation: library::playlist::Operation,
+    selected_uid: Option<aoide::playlist::EntityUid>,
+) {
+    let request_id = playlist_editor.start_request(&operation, selected_uid.clone());
+    let effect = library.spawn_playlist_task(rt, msg_tx, request_id, operation, selected_uid);
+    if matches!(effect, ActionEffect::Unchanged) {
+        playlist_editor.abort_request();
+    }
+}
+
+/// Permit modifications of the playlists only while the collection is ready.
+///
+/// Returns `false` if the playlists belong to another collection.
+#[must_use]
+fn sync_playlist_editor_collection(
+    library: &Library,
+    playlist_editor: &mut PlaylistEditor,
+) -> bool {
+    let collection_state = library.read_collection_state();
+    let is_ready = collection_state.is_ready();
+    playlist_editor.set_collection_busy(!is_ready);
+    !is_ready || collection_state.entity_uid() == playlist_editor.collection_uid()
+}
+
+/// Reload the playlists of the current collection.
+///
+/// Discards all playlists after the collection has changed. Deferred
+/// while an operation is pending, which might have loaded the playlists
+/// before the refresh became necessary.
+///
+/// The playlists could not be modified until the collection is ready.
+fn refresh_playlist_editor(
+    rt: &tokio::runtime::Handle,
+    msg_tx: &MessageSender,
+    library: &Library,
+    playlist_editor: &mut PlaylistEditor,
+) {
+    let collection_uid = {
+        let collection_state = library.read_collection_state();
+        if !collection_state.is_ready() {
+            if matches!(*collection_state, collection::State::Void) {
+                playlist_editor.reset();
+            }
+            // Wait until the collection becomes ready.
+            playlist_editor.set_collection_busy(true);
+            return;
+        }
+        collection_state.entity_uid().cloned()
+    };
+    playlist_editor.set_collection_busy(false);
+    if collection_uid.as_ref() != playlist_editor.collection_uid() {
+        log::debug!("Loading playlists of collection {collection_uid:?}");
+        playlist_editor.reset();
+    } else if playlist_editor.is_pending() {
+        playlist_editor.defer_refresh();
+        return;
+    }
+    let selected_uid = playlist_editor.selected_uid().cloned();
+    spawn_playlist_task(
+        rt,
+        msg_tx,
+        library,
+        playlist_editor,
+        library::playlist::Operation::Reload,
+        selected_uid,
+    );
 }
 
 /// Load the tags of the current collection.

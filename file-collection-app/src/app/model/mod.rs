@@ -11,7 +11,8 @@ use crate::library::{
 };
 
 use super::{
-    CloseState, EditorSettings, ModifiedTrackCount, TagCloud, TrackListColumns, ViewSettings,
+    CloseState, EditorSettings, ModifiedTrackCount, PlaylistEditor, TagCloud, TrackListColumns,
+    ViewSettings,
 };
 
 // Mutually exclusive modes of operation.
@@ -333,6 +334,9 @@ pub(crate) struct Model {
 
     /// Editing the plain tags of tracks, if open.
     pub(crate) tag_cloud: Option<TagCloud>,
+
+    /// Viewing and editing the playlists of the collection, if open.
+    pub(crate) playlist_editor: Option<PlaylistEditor>,
 }
 
 impl Model {
@@ -355,6 +359,7 @@ impl Model {
             close_state: Default::default(),
             is_revert_confirmation_open: false,
             tag_cloud: None,
+            playlist_editor: None,
         }
     }
 }

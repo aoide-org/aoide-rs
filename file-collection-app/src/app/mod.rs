@@ -9,7 +9,7 @@ use egui::Ui;
 mod message;
 pub(crate) use self::message::{
     Action, CollectionAction, EditorSettingsAction, Event, LibraryAction, Message, MessageSender,
-    MusicDirectoryAction, TagCloudAction, TrackEditAction, TrackListColumnsAction,
+    MusicDirectoryAction, PlaylistAction, TagCloudAction, TrackEditAction, TrackListColumnsAction,
     TrackSearchAction, TrackSearchFetchedItems, TrackSelectionAction, ViewSettingsAction,
 };
 
@@ -34,12 +34,18 @@ pub(crate) use self::view_settings::ViewSettings;
 mod tag_cloud;
 pub(crate) use self::tag_cloud::TagCloud;
 
+mod playlist_editor;
+pub(crate) use self::playlist_editor::PlaylistEditor;
+
 mod track_editor;
 
 mod track_list;
 pub(crate) use self::track_list::{TrackListColumn, TrackListColumns};
 
 mod track_selection_editor;
+
+mod pending_request;
+use self::pending_request::PendingRequest;
 
 mod pending_edits;
 use self::pending_edits::PendingEdits;
@@ -55,6 +61,7 @@ struct UiData {
     editor_draft: Option<track_editor::TrackEditorDraft>,
     selection_draft: track_selection_editor::TrackSelectionDraft,
     track_list_table: track_list::TrackListTableState,
+    playlist_draft: playlist_editor::PlaylistDraft,
 }
 
 #[expect(missing_debug_implementations)]

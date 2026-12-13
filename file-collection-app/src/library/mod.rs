@@ -26,6 +26,7 @@ pub use batch_task::BatchTaskKind;
 
 pub mod collection;
 pub mod export_unsynchronized_tracks;
+pub mod playlist;
 pub mod revert_unsynchronized_tracks;
 pub mod settings;
 pub mod track_edit;
@@ -56,6 +57,8 @@ pub enum Event {
         request_id: u64,
         result: anyhow::Result<Vec<(String, usize)>>,
     },
+    /// An operation on playlists has finished and the playlists have been reloaded.
+    PlaylistTaskFinished(Box<playlist::Outcome>),
     UpdateTracksProgress(update_tracks::Progress),
     UpdateTracksFinished(Box<anyhow::Result<update_tracks::Outcome>>),
     MusicDirListResult {
@@ -526,6 +529,39 @@ impl Library {
                 })
                 .map_err(Into::into);
                 drop(event_emitter.emit_event(Event::TagLabelsCounted { request_id, result }));
+            }
+        });
+        ActionEffect::MaybeChanged
+    }
+
+    /// Execute an operation on playlists and reload them afterwards.
+    ///
+    /// Emits [`Event::PlaylistTaskFinished`] when finished.
+    ///
+    /// Returns [`ActionEffect::Unchanged`] without a collection.
+    pub fn spawn_playlist_task<E>(
+        &self,
+        rt: &tokio::runtime::Handle,
+        event_emitter: &E,
+        request_id: u64,
+        operation: playlist::Operation,
+        selected_uid: Option<aoide::playlist::EntityUid>,
+    ) -> ActionEffect
+    where
+        E: EventEmitter + Clone + 'static,
+    {
+        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
+            log::info!("No collection");
+            return ActionEffect::Unchanged;
+        };
+        rt.spawn({
+            let env = Arc::clone(self.env());
+            let event_emitter = event_emitter.clone();
+            async move {
+                let outcome =
+                    playlist::run_task(&env, request_id, collection_uid, operation, selected_uid)
+                        .await;
+                drop(event_emitter.emit_event(Event::PlaylistTaskFinished(Box::new(outcome))));
             }
         });
         ActionEffect::MaybeChanged

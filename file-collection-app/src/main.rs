@@ -20,6 +20,9 @@ use self::app::App;
 pub mod fs;
 
 pub mod library;
+
+#[cfg(test)]
+mod test_util;
 use self::library::Library;
 
 #[cfg(feature = "spotify")]

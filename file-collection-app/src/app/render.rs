@@ -11,19 +11,20 @@ use egui::{
 use aoide::backend_embedded::batch::synchronize_collection_vfs;
 
 use crate::library::{
-    export_unsynchronized_tracks, revert_unsynchronized_tracks, ui::TrackListItem,
+    export_unsynchronized_tracks, revert_unsynchronized_tracks,
+    ui::{TrackLabel, TrackListItem, rounded_bpm},
 };
 
 use super::{
     Action, CloseState, EditorSettingsAction, MessageSender, Model, ModelMode, MusicDirSelection,
-    MusicDirectoryAction, TrackEditor, TrackSearchAction, TrackSearchEdit, TrackSearchMode, UiData,
-    ViewSettingsAction,
+    MusicDirectoryAction, PlaylistAction, TrackEditor, TrackSearchAction, TrackSearchEdit,
+    TrackSearchMode, UiData, ViewSettingsAction,
     message::{
         ExportUnsynchronizedTracksAction, MediaTrackerDirListAction, MediaTrackerSyncAction,
         PendingEditsAction, RevertUnsynchronizedTracksAction,
     },
     pending_edits::{self, DraftEdit, PendingEdits},
-    track_editor, track_list, track_selection_editor, view_settings,
+    playlist_editor, track_editor, track_list, track_selection_editor, view_settings,
 };
 
 const TRACK_EDITOR_PANEL_DEFAULT_WIDTH: f32 = 420.0;
@@ -138,6 +139,15 @@ impl RenderContext<'_> {
             msg_tx.send_action(EditorSettingsAction::SetWriteFiles(write_files));
         }
 
+        render_playlist_panel(
+            ui,
+            msg_tx,
+            mdl,
+            &mut ui_data.playlist_draft,
+            edit,
+            is_track_editor_draft_modified,
+        );
+
         // CentralPanel must be added after all other panels!
         if let Some(mdl_mode) = &mdl.mode {
             CentralPanel::default().show(ui, |ui| {
@@ -160,6 +170,44 @@ impl RenderContext<'_> {
             pending_edits::render_close_dialog(ui.ctx(), msg_tx, pending_edits, mdl.mode.as_ref());
         }
     }
+}
+
+/// The side panel with the playlists, if open.
+fn render_playlist_panel(
+    ui: &mut Ui,
+    msg_tx: &MessageSender,
+    mdl: &Model,
+    playlist_draft: &mut playlist_editor::PlaylistDraft,
+    edit: Option<&TrackSearchEdit>,
+    is_track_editor_draft_modified: bool,
+) {
+    let Some(playlist_editor) = &mdl.playlist_editor else {
+        return;
+    };
+    // The edited or selected tracks could be added to the selected playlist.
+    let track_uids = match edit {
+        Some(TrackSearchEdit::Single(track_editor)) => {
+            std::slice::from_ref(&track_editor.entity_uid)
+        }
+        Some(TrackSearchEdit::Multiple(track_selection)) => track_selection.entity_uids.as_slice(),
+        None => &[],
+    };
+    let track_context = playlist_editor::PlaylistTrackContext {
+        track_uids,
+        is_track_editor_draft_modified,
+    };
+    Panel::left("playlist-panel")
+        .resizable(true)
+        .default_size(playlist_editor::PANEL_DEFAULT_WIDTH)
+        .show(ui, |ui| {
+            playlist_editor::render_playlist_panel(
+                ui,
+                msg_tx,
+                playlist_editor,
+                playlist_draft,
+                track_context,
+            );
+        });
 }
 
 /// Menus for the infrequent actions that affect the whole collection.
@@ -213,6 +261,22 @@ fn render_menu_bar(
                 .clicked()
             {
                 msg_tx.send_action(MediaTrackerDirListAction::OpenView);
+            }
+            let is_playlists_open = mdl.playlist_editor.is_some();
+            if ui
+                .add_enabled(
+                    is_playlists_open || (!is_selecting && library.collection.is_ready()),
+                    Button::selectable(is_playlists_open, "Playlists"),
+                )
+                .on_hover_text("Show or hide the playlists of the collection.")
+                .clicked()
+            {
+                msg_tx.send_action(if is_playlists_open {
+                    PlaylistAction::Close
+                } else {
+                    PlaylistAction::Open
+                });
+                ui.close();
             }
             ui.separator();
             render_font_size_menu_items(ui, msg_tx, mdl);
@@ -382,6 +446,11 @@ fn render_central_panel(
                 is_track_editor_draft_modified,
                 edit_error: track_list_edit_error.as_deref(),
                 tag_cloud: mdl.tag_cloud.as_ref(),
+                playlist_title: mdl
+                    .playlist_editor
+                    .as_ref()
+                    .and_then(|playlist_editor| playlist_editor.editable_selected())
+                    .map(|playlist| playlist.entity.body.playlist.title.as_str()),
             };
             track_list::render_track_list(
                 ui,
@@ -921,6 +990,40 @@ fn render_status_bar(ui: &mut Ui, library: &crate::library::CurrentState<'_>) {
     });
 }
 
+const DROP_TARGET_STROKE_WIDTH: f32 = 2.0;
+
+/// Highlights where dragged items would be dropped.
+#[must_use]
+pub(super) fn drop_target_stroke(visuals: &egui::Visuals) -> egui::Stroke {
+    egui::Stroke::new(DROP_TARGET_STROKE_WIDTH, visuals.selection.bg_fill)
+}
+
+const DRAGGED_TEXT_MARGIN: f32 = 4.0;
+
+const DRAGGED_TEXT_POINTER_OFFSET: egui::Vec2 = egui::Vec2::new(16.0, 0.0);
+
+/// Display what is dragged next to the pointer.
+pub(super) fn paint_dragged_text(ctx: &egui::Context, text: String) {
+    let Some(pointer_pos) = ctx.pointer_interact_pos() else {
+        return;
+    };
+    let style = ctx.global_style();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("dragged-text"),
+    ));
+    let text_color = style.visuals.strong_text_color();
+    let galley = painter.layout_no_wrap(text, egui::TextStyle::Body.resolve(&style), text_color);
+    let text_rect = egui::Align2::LEFT_CENTER
+        .anchor_size(pointer_pos + DRAGGED_TEXT_POINTER_OFFSET, galley.size());
+    painter.rect_filled(
+        text_rect.expand(DRAGGED_TEXT_MARGIN),
+        style.visuals.menu_corner_radius,
+        style.visuals.window_fill,
+    );
+    painter.galley(text_rect.min, galley, text_color);
+}
+
 /// A small icon that shows usage hints on hover.
 pub(super) fn help_icon(ui: &mut Ui, hover_text: &str) -> egui::Response {
     ui.weak("(?)").on_hover_text(hover_text)
@@ -929,57 +1032,12 @@ pub(super) fn help_icon(ui: &mut Ui, hover_text: &str) -> egui::Response {
 /// The tempo rounded to an integer value for display.
 #[must_use]
 pub(super) fn track_list_item_bpm(track: &TrackListItem) -> Option<u16> {
-    track.bpm.and_then(|bpm| {
-        let value = bpm.value().round();
-        if value > 0.0 && value < f64::from(u16::MAX) {
-            Some(value as u16)
-        } else {
-            None
-        }
-    })
+    rounded_bpm(track.bpm)
 }
 
 #[must_use]
 pub(super) fn track_list_item_label(track: &TrackListItem) -> String {
-    let track_title = track.title.as_deref().unwrap_or("Untitled");
-    let track_artist = &track.artist;
-    let album_title = &track.album_title;
-    let album_artist = &track.album_artist;
-    let bpm = track_list_item_bpm(track);
-    let label = match (track_artist, album_title, album_artist) {
-        (Some(track_artist), Some(album_title), Some(album_artist)) => {
-            if track_artist == album_artist {
-                format!("{track_artist} - {track_title} [{album_title}]")
-            } else {
-                format!("{track_artist} - {track_title} [{album_title} by {album_artist}]")
-            }
-        }
-        (None, Some(album_title), Some(album_artist)) => {
-            format!("{track_title} [{album_title} by {album_artist}]")
-        }
-        (Some(track_artist), Some(album_title), None) => {
-            format!("{track_artist} - {track_title} [{album_title}]")
-        }
-        (Some(track_artist), None, _) => {
-            format!("{track_artist} - {track_title}")
-        }
-        (None, Some(album_title), None) => {
-            format!("{track_title} [{album_title}]")
-        }
-        (None, None, _) => track_title.to_string(),
-    };
-    let key = track.key.map_or_default(|key| key.code().as_lancelot_str());
-    if let Some(bpm) = bpm {
-        if key.is_empty() {
-            format!("{label} {{{bpm}}}")
-        } else {
-            format!("{label} {{{bpm} {key}}}")
-        }
-    } else if key.is_empty() {
-        label
-    } else {
-        format!("{label} {{{key}}}")
-    }
+    TrackLabel::from_item(track).to_string()
 }
 
 #[cfg(test)]

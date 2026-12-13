@@ -7,22 +7,16 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    path::Path,
     time::{Duration, Instant},
 };
 
 use egui::{Pos2, RawInput, Rect, Vec2, ViewportEvent, ViewportId, ViewportInfo};
-use url::Url;
 
-use aoide::{
-    TrackUid, api::media::SyncMode, backend_embedded::media::predefined_import_track_config,
-    desktop_app::Environment, media::content::ContentPath, repo::track::ReplaceMode,
-    usecases::track::import_and_replace::Params, util::fs::DirPath,
-};
+use aoide::{TrackUid, desktop_app::Environment};
 
 use crate::library::{
-    Library, settings,
+    Library,
     track_search::{Memo, MemoState},
     ui::{CustomTagsDelta, MultiTrackEdit, MultiTrackFields},
 };
@@ -31,37 +25,13 @@ use super::super::{
     App, TrackEditAction, TrackEditorState, TrackSearchAction, TrackSearchFetchedItems,
     message::{MediaTrackerSyncAction, PendingEditsAction, RevertUnsynchronizedTracksAction},
 };
+use crate::test_util::{TestDir, import_track_files};
+
 use super::*;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new(test_name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "aoide_pending_edits_test_{pid}_{test_name}",
-            pid = std::process::id()
-        ));
-        drop(fs::remove_dir_all(&path));
-        fs::create_dir_all(path.join("music")).unwrap();
-        fs::create_dir_all(path.join("config")).unwrap();
-        let asset = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../crates/media-file/tests/assets/empty.flac");
-        fs::copy(asset, path.join("music").join("track.flac")).unwrap();
-        Self(path)
-    }
-
-    fn track_file(&self) -> PathBuf {
-        self.0.join("music").join("track.flac")
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.0));
-    }
-}
+const TRACK_FILE_NAME: &str = "track.flac";
 
 struct Flow {
     // Dropped before the directory.
@@ -75,15 +45,11 @@ struct Flow {
 impl Flow {
     /// Start the application until the collection is ready.
     fn start(test_name: &str) -> Self {
-        let dir = TestDir::new(test_name);
+        let dir = TestDir::new(&format!("pending_edits_{test_name}"), &[TRACK_FILE_NAME]);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let settings = settings::State {
-            database_url: Some(Url::from_file_path(dir.0.join("aoide.sqlite")).unwrap()),
-            music_dir: Some(DirPath::from_owned(dir.0.join("music"))),
-            collection_kind: None,
-        };
+        let settings = dir.settings();
         let env = Environment::commission(&settings.create_database_config().unwrap()).unwrap();
-        let mdl = Model::new(Library::new(env, settings), dir.0.join("config"));
+        let mdl = Model::new(Library::new(env, settings), dir.config_dir());
         let ctx = Context::default();
         let app = {
             // Tokio tasks are spawned from outside of the runtime.
@@ -106,7 +72,9 @@ impl Flow {
     /// Start the application with an imported file.
     fn new(test_name: &str) -> Self {
         let mut flow = Self::start(test_name);
-        flow.import_track_file();
+        flow.entity_uid = import_track_files(&flow.rt, &flow.app.mdl.library, &[TRACK_FILE_NAME])
+            .pop()
+            .unwrap();
         // Independent of fetching the track list in the background.
         flow.app
             .mdl
@@ -118,59 +86,9 @@ impl Flow {
                 .read_current_state()
                 .could_export_unsynchronized_tracks()
                 && app.mdl.modified_track_count.count == Some(0)
-                && !app.mdl.modified_track_count.is_counting
+                && !app.mdl.modified_track_count.is_counting()
         });
-        flow.entity_uid = flow.load_entity_uid();
         flow
-    }
-
-    /// Import the file independent of the state of the application.
-    fn import_track_file(&self) {
-        let library = &self.app.mdl.library;
-        let collection_uid = library
-            .read_collection_state()
-            .entity_uid()
-            .cloned()
-            .unwrap();
-        let outcome = self
-            .rt
-            .block_on(
-                aoide::backend_embedded::track::import_and_replace_many_by_local_file_path(
-                    library.env().db_gatekeeper(),
-                    collection_uid,
-                    Params {
-                        sync_mode: SyncMode::Once,
-                        import_config: predefined_import_track_config(),
-                        replace_mode: ReplaceMode::UpdateOrCreate,
-                    },
-                    [ContentPath::from("track.flac")],
-                    Some(1),
-                    |track| track,
-                    Arc::new(AtomicBool::new(false)),
-                ),
-            )
-            .unwrap();
-        assert_eq!(1, outcome.summary.created.len(), "{outcome:?}");
-    }
-
-    fn load_entity_uid(&self) -> TrackUid {
-        let library = &self.app.mdl.library;
-        let collection_uid = library
-            .read_collection_state()
-            .entity_uid()
-            .cloned()
-            .unwrap();
-        let tracks = self
-            .rt
-            .block_on(aoide::backend_embedded::track::search(
-                library.env().db_gatekeeper(),
-                collection_uid,
-                Default::default(),
-                Default::default(),
-            ))
-            .unwrap();
-        assert_eq!(1, tracks.len());
-        tracks[0].hdr.uid.clone()
     }
 
     /// Run a frame and return the commands for the window.
@@ -238,7 +156,7 @@ impl Flow {
         });
         self.run_until("track is modified", |app| {
             app.mdl.modified_track_count.count == Some(1)
-                && !app.mdl.modified_track_count.is_counting
+                && !app.mdl.modified_track_count.is_counting()
                 && app.mdl.active_track_writes == 0
         });
     }
@@ -277,7 +195,7 @@ impl Flow {
     }
 
     fn file_contains(&self, text: &str) -> bool {
-        file_position(&self.dir.track_file(), text).is_some()
+        file_position(&self.dir.music_file(TRACK_FILE_NAME), text).is_some()
     }
 }
 
@@ -318,7 +236,7 @@ fn stays_open_until_decided_with_modified_tracks() {
     flow.apply_genres("Techno\nAmbient\nHouse");
     flow.request_close();
     let commands = flow.run_until("close dialog is open", |app| {
-        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting
+        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting()
     });
     assert!(!commands.contains(&ViewportCommand::Close));
     for _ in 0..10 {
@@ -335,13 +253,16 @@ fn stays_open_until_decided_with_modified_tracks() {
 #[test]
 fn saving_writes_modified_tracks_in_order_and_closes() {
     let mut flow = Flow::new("saving_writes_modified_tracks_in_order_and_closes");
-    let unmodified_file = fs::read(flow.dir.track_file()).unwrap();
+    let unmodified_file = fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     flow.apply_genres("Techno\nAmbient\nHouse");
-    assert_eq!(unmodified_file, fs::read(flow.dir.track_file()).unwrap());
+    assert_eq!(
+        unmodified_file,
+        fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap()
+    );
 
     flow.request_close();
     flow.run_until("close dialog is open", |app| {
-        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting
+        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting()
     });
     let pending_edits = flow.pending_edits();
     assert!(pending_edits.could_save());
@@ -350,9 +271,9 @@ fn saving_writes_modified_tracks_in_order_and_closes() {
     assert!(commands.contains(&ViewportCommand::Close));
 
     assert_eq!(Some(0), flow.app.mdl.modified_track_count.count);
-    let techno = file_position(&flow.dir.track_file(), "Techno").expect("written");
-    let ambient = file_position(&flow.dir.track_file(), "Ambient").expect("written");
-    let house = file_position(&flow.dir.track_file(), "House").expect("written");
+    let techno = file_position(&flow.dir.music_file(TRACK_FILE_NAME), "Techno").expect("written");
+    let ambient = file_position(&flow.dir.music_file(TRACK_FILE_NAME), "Ambient").expect("written");
+    let house = file_position(&flow.dir.music_file(TRACK_FILE_NAME), "House").expect("written");
     assert!(
         techno < ambient && ambient < house,
         "{techno} {ambient} {house}"
@@ -369,7 +290,7 @@ fn saving_on_demand_writes_the_files_and_stays_open() {
     let commands = flow.run_until("nothing is pending", |app| {
         is_export_finished(app)
             && app.mdl.modified_track_count.count == Some(0)
-            && !app.mdl.modified_track_count.is_counting
+            && !app.mdl.modified_track_count.is_counting()
     });
     assert!(!commands.contains(&ViewportCommand::Close));
     assert_eq!(CloseState::NotRequested, flow.app.mdl.close_state);
@@ -388,7 +309,7 @@ fn saving_on_demand_saves_the_track_editor_draft_first() {
     flow.run_until("files are written", |app| {
         is_export_finished(app)
             && app.mdl.modified_track_count.count == Some(0)
-            && !app.mdl.modified_track_count.is_counting
+            && !app.mdl.modified_track_count.is_counting()
     });
     assert!(flow.file_contains("Draft title"));
     assert!(!flow.pending_edits().is_draft_modified());
@@ -400,7 +321,7 @@ fn saving_the_draft_before_closing_writes_it_and_closes() {
     flow.open_track_editor_with_title("Draft title");
     flow.request_close();
     flow.run_until("close dialog is open", |app| {
-        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting
+        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting()
     });
     assert!(flow.pending_edits().is_draft_modified());
     let action = flow.pending_edits().save_action();
@@ -415,17 +336,20 @@ fn closing_without_writing_keeps_tracks_modified_and_drops_the_draft() {
     let mut flow = Flow::new("closing_without_writing_keeps_tracks_modified_and_drops_the_draft");
     flow.apply_genres("Techno\nAmbient");
     flow.open_track_editor_with_title("Draft title");
-    let unmodified_file = fs::read(flow.dir.track_file()).unwrap();
+    let unmodified_file = fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     flow.request_close();
     flow.run_until("close dialog is open", |app| {
-        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting
+        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting()
     });
     flow.app
         .msg_tx
         .send_action(PendingEditsAction::CloseWithoutWriting);
     let commands = flow.run_until("closing is confirmed", is_close_confirmed);
     assert!(commands.contains(&ViewportCommand::Close));
-    assert_eq!(unmodified_file, fs::read(flow.dir.track_file()).unwrap());
+    assert_eq!(
+        unmodified_file,
+        fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap()
+    );
 
     // The modified track is still pending for the next start.
     let db = flow.app.mdl.library.env().db_gatekeeper();
@@ -463,23 +387,26 @@ fn stays_open_if_a_file_could_not_be_written() {
     flow.apply_genres("Techno\nAmbient");
     // Files that have been modified on disk must not be overwritten.
     std::thread::sleep(Duration::from_millis(1100));
-    let mut file = fs::read(flow.dir.track_file()).unwrap();
+    let mut file = fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     file.extend_from_slice(b"modified on disk");
-    fs::write(flow.dir.track_file(), &file).unwrap();
+    fs::write(flow.dir.music_file(TRACK_FILE_NAME), &file).unwrap();
 
     flow.request_close();
     flow.run_until("close dialog is open", |app| {
-        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting
+        app.mdl.close_state == CloseState::Requested && !app.mdl.modified_track_count.is_counting()
     });
     let action = flow.pending_edits().save_action();
     flow.app.msg_tx.send_action(action);
     let commands = flow.run_until("writing is finished", |app| {
-        is_export_finished(app) && !app.mdl.modified_track_count.is_counting
+        is_export_finished(app) && !app.mdl.modified_track_count.is_counting()
     });
     assert!(!commands.contains(&ViewportCommand::Close));
     assert_eq!(CloseState::Requested, flow.app.mdl.close_state);
     assert_eq!(Some(1), flow.app.mdl.modified_track_count.count);
-    assert_eq!(file, fs::read(flow.dir.track_file()).unwrap());
+    assert_eq!(
+        file,
+        fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap()
+    );
     // The user is still able to decide.
     assert!(!flow.pending_edits().is_writing);
 
@@ -590,7 +517,7 @@ fn is_revert_finished(app: &App) -> bool {
             final_outcome: Some(_),
             ..
         })
-    ) && !app.mdl.modified_track_count.is_counting
+    ) && !app.mdl.modified_track_count.is_counting()
 }
 
 impl Flow {
@@ -609,7 +536,7 @@ impl Flow {
         self.request_close();
         self.run_until("close dialog is open", |app| {
             app.mdl.close_state == CloseState::Requested
-                && !app.mdl.modified_track_count.is_counting
+                && !app.mdl.modified_track_count.is_counting()
         });
     }
 
@@ -650,7 +577,7 @@ fn reverting_on_demand_requires_confirmation() {
 #[test]
 fn reverting_on_demand_restores_the_track_without_writing_the_file() {
     let mut flow = Flow::new("reverting_on_demand_restores_the_track_without_writing_the_file");
-    let unmodified_file = fs::read(flow.dir.track_file()).unwrap();
+    let unmodified_file = fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     flow.apply_genres("Techno\nAmbient");
 
     flow.request_revert();
@@ -663,7 +590,10 @@ fn reverting_on_demand_restores_the_track_without_writing_the_file() {
     assert_eq!(CloseState::NotRequested, flow.app.mdl.close_state);
     assert_eq!("", flow.load_genres());
     assert_eq!(Some(0), flow.app.mdl.modified_track_count.count);
-    assert_eq!(unmodified_file, fs::read(flow.dir.track_file()).unwrap());
+    assert_eq!(
+        unmodified_file,
+        fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap()
+    );
     assert!(!flow.pending_edits().could_revert());
 
     // Returns to the track search.
@@ -678,7 +608,7 @@ fn reverting_on_demand_restores_the_track_without_writing_the_file() {
 #[test]
 fn reverting_before_closing_restores_the_track_and_closes() {
     let mut flow = Flow::new("reverting_before_closing_restores_the_track_and_closes");
-    let unmodified_file = fs::read(flow.dir.track_file()).unwrap();
+    let unmodified_file = fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     flow.apply_genres("Techno\nAmbient");
     flow.open_close_dialog();
 
@@ -692,7 +622,10 @@ fn reverting_before_closing_restores_the_track_and_closes() {
 
     assert!(commands.contains(&ViewportCommand::Close));
     assert_eq!("", flow.load_genres());
-    assert_eq!(unmodified_file, fs::read(flow.dir.track_file()).unwrap());
+    assert_eq!(
+        unmodified_file,
+        fs::read(flow.dir.music_file(TRACK_FILE_NAME)).unwrap()
+    );
 }
 
 #[test]
@@ -729,7 +662,7 @@ fn reverting_discards_the_draft_of_the_track_editor() {
 fn stays_open_if_a_track_could_not_be_reverted() {
     let mut flow = Flow::new("stays_open_if_a_track_could_not_be_reverted");
     flow.apply_genres("Techno\nAmbient");
-    fs::remove_file(flow.dir.track_file()).unwrap();
+    fs::remove_file(flow.dir.music_file(TRACK_FILE_NAME)).unwrap();
     flow.open_close_dialog();
 
     flow.request_revert();

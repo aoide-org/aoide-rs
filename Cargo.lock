@@ -332,6 +332,7 @@ dependencies = [
  "egui_extras",
  "env_logger",
  "itertools 0.15.0",
+ "jiff 0.2.46",
  "log",
  "mimalloc",
  "nonicle",
@@ -371,7 +372,7 @@ dependencies = [
  "time",
  "triseratops",
  "url",
- "walkdir 3.1.0",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -457,7 +458,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
- "walkdir 3.1.0",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -6299,9 +6300,9 @@ dependencies = [
 
 [[package]]
 name = "walkdir"
-version = "3.1.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6897e18abc193f58aec41069822e567ed64bd0a906f9fcf8165cc6e64c0f4ed7"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
 dependencies = [
  "cc",
  "libc",

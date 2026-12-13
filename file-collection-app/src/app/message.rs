@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use egui::Context;
 
-use aoide::{Track, TrackUid, util::fs::DirPath};
+use aoide::{Track, TrackUid, playlist::EntityUid as PlaylistUid, util::fs::DirPath};
 
 use super::TrackListColumn;
 
@@ -13,6 +13,7 @@ use crate::{
     NoReceiverForEvent,
     library::{
         self,
+        playlist::EntriesEdit,
         ui::{MultiTrackEdit, TrackListItem},
     },
 };
@@ -102,6 +103,7 @@ pub(crate) enum Action {
     ViewSettings(ViewSettingsAction),
     PendingEdits(PendingEditsAction),
     TagCloud(TagCloudAction),
+    Playlist(PlaylistAction),
 }
 
 /// Change the persistent settings of the track (selection) editor.
@@ -146,6 +148,40 @@ pub(crate) enum TagCloudAction {
 impl From<TagCloudAction> for Action {
     fn from(action: TagCloudAction) -> Self {
         Self::TagCloud(action)
+    }
+}
+
+/// View and edit the playlists of the collection.
+///
+/// All modifications apply to the selected playlist and are saved immediately.
+#[derive(Debug)]
+pub(crate) enum PlaylistAction {
+    /// Open the playlist panel and load the playlists.
+    Open,
+    Close,
+    /// Reload all playlists and the selected playlist.
+    Reload,
+    /// Select and load another playlist.
+    Select(Option<PlaylistUid>),
+    /// Create and select a new playlist.
+    Create {
+        title: String,
+    },
+    /// Modify the properties of the selected playlist.
+    Update {
+        title: String,
+        notes: String,
+        locked: bool,
+    },
+    /// Delete the selected playlist.
+    Delete,
+    /// Modify the entries of the selected playlist.
+    EditEntries(EntriesEdit),
+}
+
+impl From<PlaylistAction> for Action {
+    fn from(action: PlaylistAction) -> Self {
+        Self::Playlist(action)
     }
 }
 

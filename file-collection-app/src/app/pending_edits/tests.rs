@@ -174,10 +174,10 @@ fn only_the_result_of_the_latest_count_request_is_accepted() {
     let outdated = count.start_counting();
     let latest = count.start_counting();
     assert!(!count.finish_counting(outdated, Some(1)));
-    assert!(count.is_counting);
+    assert!(count.is_counting());
     assert_eq!(None, count.count);
     assert!(count.finish_counting(latest, Some(2)));
-    assert!(!count.is_counting);
+    assert!(!count.is_counting());
     assert_eq!(Some(2), count.count);
 }
 
@@ -187,7 +187,7 @@ fn reset_rejects_pending_count_requests() {
     let pending = count.start_counting();
     count.reset();
     assert!(!count.finish_counting(pending, Some(1)));
-    assert!(!count.is_counting);
+    assert!(!count.is_counting());
     assert_eq!(Some(0), count.count);
 }
 

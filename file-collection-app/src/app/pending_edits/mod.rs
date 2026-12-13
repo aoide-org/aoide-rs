@@ -14,7 +14,7 @@ use egui::{Button, Context, Id, Modal, ScrollArea, Ui, ViewportCommand};
 use aoide::Track;
 
 use super::{
-    Model, ModelMode, TrackSearchEdit, TrackSearchMode, UiData,
+    Model, ModelMode, PendingRequest, TrackSearchEdit, TrackSearchMode, UiData,
     message::{
         ExportUnsynchronizedTracksAction, MessageSender, PendingEditsAction,
         RevertUnsynchronizedTracksAction,
@@ -23,7 +23,7 @@ use super::{
     track_editor,
 };
 
-const CLOSE_DIALOG_WIDTH: f32 = 440.0;
+pub(super) const DIALOG_WIDTH: f32 = 440.0;
 const CLOSE_DIALOG_OUTCOME_MAX_HEIGHT: f32 = 200.0;
 
 /// The number of modified tracks that have not been written into their files.
@@ -33,35 +33,35 @@ const CLOSE_DIALOG_OUTCOME_MAX_HEIGHT: f32 = 200.0;
 #[derive(Debug, Default)]
 pub(crate) struct ModifiedTrackCount {
     count: Option<usize>,
-    last_request_id: u64,
-    is_counting: bool,
+    request: PendingRequest,
 }
 
 impl ModifiedTrackCount {
     /// Start counting and return the id of the request.
-    pub(crate) const fn start_counting(&mut self) -> u64 {
-        self.last_request_id += 1;
-        self.is_counting = true;
-        self.last_request_id
+    pub(crate) fn start_counting(&mut self) -> u64 {
+        self.request.start()
     }
 
     /// Accept the result of a request.
     ///
     /// The count is unknown if counting failed.
-    pub(crate) const fn finish_counting(&mut self, request_id: u64, count: Option<usize>) -> bool {
-        if request_id != self.last_request_id {
+    pub(crate) fn finish_counting(&mut self, request_id: u64, count: Option<usize>) -> bool {
+        if self.request.finish(request_id).is_none() {
             return false;
         }
         self.count = count;
-        self.is_counting = false;
         true
     }
 
+    #[must_use]
+    pub(crate) const fn is_counting(&self) -> bool {
+        self.request.is_pending()
+    }
+
     /// Without a collection there are no modified tracks.
-    pub(crate) const fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         // Results of pending requests are outdated.
-        self.last_request_id += 1;
-        self.is_counting = false;
+        self.request.abort();
         self.count = Some(0);
     }
 }
@@ -123,7 +123,7 @@ impl PendingEdits {
         Self {
             draft,
             modified_track_count: mdl.modified_track_count.count,
-            is_counting: mdl.modified_track_count.is_counting,
+            is_counting: mdl.modified_track_count.is_counting(),
             is_writing: mdl.active_track_writes > 0
                 || mdl.write_files_after_saving_draft
                 || library.could_abort_export_unsynchronized_tracks()
@@ -256,7 +256,7 @@ pub(super) fn render_revert_dialog(
     pending_edits: &PendingEdits,
 ) {
     let response = Modal::new(revert_dialog_id()).show(ctx, |ui| {
-        ui.set_width(CLOSE_DIALOG_WIDTH);
+        ui.set_width(DIALOG_WIDTH);
         ui.heading("Revert pending track edits?");
         ui.add_space(4.0);
         match pending_edits.modified_track_count {
@@ -318,7 +318,7 @@ pub(super) fn render_close_dialog(
         return;
     }
     let response = Modal::new(close_dialog_id()).show(ctx, |ui| {
-        ui.set_width(CLOSE_DIALOG_WIDTH);
+        ui.set_width(DIALOG_WIDTH);
         ui.heading("Pending track edits");
         ui.add_space(4.0);
         render_close_dialog_status(ui, pending_edits, mode);

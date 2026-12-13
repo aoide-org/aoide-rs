@@ -153,6 +153,8 @@ struct Harness {
     track_list: Vec<TrackListItem>,
     is_draft_modified: Cell<bool>,
     tag_cloud: Option<TagCloud>,
+    /// The selected playlist that tracks could be added to.
+    playlist_title: Option<&'static str>,
 }
 
 impl Harness {
@@ -170,6 +172,7 @@ impl Harness {
             track_list,
             is_draft_modified: Cell::new(false),
             tag_cloud: None,
+            playlist_title: None,
         }
     }
 
@@ -196,6 +199,7 @@ impl Harness {
                         is_track_editor_draft_modified: self.is_draft_modified.get(),
                         edit_error: None,
                         tag_cloud: self.tag_cloud.as_ref(),
+                        playlist_title: self.playlist_title,
                     },
                 );
             });
@@ -269,6 +273,72 @@ fn clicking_on_a_non_text_cell_opens_the_track_editor() {
         &["First", "Second", "Third"],
     );
     harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    let actions = harness.actions();
+    let [LibraryAction::TrackEdit(TrackEditAction::Open(entity_uid))] = actions.as_slice() else {
+        panic!("unexpected actions: {actions:?}");
+    };
+    assert_eq!(harness.track_list[0].entity_uid, *entity_uid);
+}
+
+/// A harness with an optional selected playlist that tracks could be dragged into.
+fn playlist_harness(
+    columns: Vec<TrackListColumn>,
+    playlist_title: Option<&'static str>,
+) -> Harness {
+    let mut harness = Harness::new(
+        TrackListColumns { selected: columns },
+        &["First", "Second", "Third"],
+    );
+    harness.playlist_title = playlist_title;
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness
+}
+
+/// Press the pointer on a row and move it without releasing.
+fn start_dragging(harness: &Harness, from: Pos2) {
+    let frame = |event| harness.frame(vec![event], Modifiers::NONE, false);
+    frame(Event::PointerMoved(from));
+    frame(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    frame(Event::PointerMoved(from + Vec2::new(-15.0, 10.0)));
+    frame(Event::PointerMoved(from + Vec2::new(-30.0, 20.0)));
+}
+
+#[test]
+fn dragging_a_row_drags_the_track_into_the_playlist() {
+    let harness = playlist_harness(vec![TrackListColumn::Year], Some("Playlist"));
+    start_dragging(&harness, FIRST_ROW_LABEL_POS);
+    let dragged = DragAndDrop::payload::<DraggedTracks>(&harness.ctx).expect("dragged");
+    assert_eq!(
+        vec![harness.track_list[0].entity_uid.clone()],
+        dragged.track_uids
+    );
+    assert!(dragged.label.contains("First"));
+}
+
+#[test]
+fn dragging_text_cells_drags_the_track_instead_of_editing() {
+    let harness = playlist_harness(vec![TrackListColumn::Title], Some("Playlist"));
+    start_dragging(&harness, FIRST_ROW_LABEL_POS);
+    assert!(DragAndDrop::payload::<DraggedTracks>(&harness.ctx).is_some());
+    assert!(harness.table_state.borrow().cell_edit.is_none());
+}
+
+#[test]
+fn rows_are_not_dragged_without_a_playlist() {
+    let harness = playlist_harness(vec![TrackListColumn::Year], None);
+    start_dragging(&harness, FIRST_ROW_LABEL_POS);
+    assert!(DragAndDrop::payload::<DraggedTracks>(&harness.ctx).is_none());
+}
+
+#[test]
+fn clicking_on_a_row_still_opens_the_track_editor_with_a_playlist() {
+    let harness = playlist_harness(vec![TrackListColumn::Year], Some("Playlist"));
     harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
     let actions = harness.actions();
     let [LibraryAction::TrackEdit(TrackEditAction::Open(entity_uid))] = actions.as_slice() else {
@@ -1142,4 +1212,22 @@ fn page_down_does_not_scroll_while_editing_text() {
 
     harness.frame(vec![key_pressed(Key::PageDown)], Modifiers::NONE, false);
     assert_eq!(0.0, harness.table_state.borrow().scroll.offset);
+}
+
+#[test]
+fn playlist_track_uids_include_the_selection_only_if_clicked() {
+    let ctx = Context::default();
+    let items = ["a", "b", "c"].map(|title| new_item(&ctx, title));
+    let uid = |index: usize| items[index].entity_uid.clone();
+    let selection = TrackSelection::new(vec![uid(2), uid(0)], None);
+    // In the order of selection.
+    assert_eq!(
+        vec![uid(2), uid(0)],
+        playlist_track_uids(&items[0], Some(&selection))
+    );
+    assert_eq!(
+        vec![uid(1)],
+        playlist_track_uids(&items[1], Some(&selection))
+    );
+    assert_eq!(vec![uid(1)], playlist_track_uids(&items[1], None));
 }

@@ -9,9 +9,8 @@
 use std::collections::BTreeSet;
 
 use egui::{
-    Align, Align2, Button, Context, CornerRadius, CursorIcon, DragAndDrop, FontId, Id, Key,
-    LayerId, Layout, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextStyle, Ui,
-    Vec2, Window,
+    Align, Button, Context, CornerRadius, CursorIcon, DragAndDrop, FontId, Id, Key, Layout,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextStyle, Ui, Vec2, Window,
 };
 use itertools::Itertools as _;
 
@@ -20,8 +19,8 @@ use aoide::TrackUid;
 use crate::library::ui::{CustomTagsDelta, MultiTrackEdit, MultiTrackFields, TrackListItem};
 
 use super::{
-    MessageSender, TagCloudAction, TrackEditAction, TrackSelection,
-    render::help_icon,
+    MessageSender, PendingRequest, TagCloudAction, TrackEditAction, TrackSelection,
+    render::{drop_target_stroke, help_icon, paint_dragged_text},
     track_list::{paint_bubble, paint_bubble_with_font},
 };
 
@@ -37,13 +36,7 @@ const MIN_FONT_SCALE: f32 = 0.85;
 /// Relative font size of the most frequent tags.
 const MAX_FONT_SCALE: f32 = 1.6;
 
-const DROP_TARGET_STROKE_WIDTH: f32 = 2.0;
-
 const EDITED_CELL_STROKE_WIDTH: f32 = 1.0;
-
-const DRAGGED_TAGS_MARGIN: f32 = 4.0;
-
-const DRAGGED_TAGS_POINTER_OFFSET: Vec2 = Vec2::new(16.0, 0.0);
 
 /// The maximum number of labels that are displayed while dragging.
 const DRAGGED_TAGS_MAX_LABELS: usize = 5;
@@ -60,8 +53,7 @@ pub(crate) struct TagCloud {
     /// The maximum number of tracks of all labels.
     max_count: usize,
     load_error: Option<String>,
-    pending_request_id: Option<u64>,
-    last_request_id: u64,
+    request: PendingRequest,
 }
 
 impl TagCloud {
@@ -73,8 +65,7 @@ impl TagCloud {
             lowercase_labels: Vec::new(),
             max_count: 0,
             load_error: None,
-            pending_request_id: None,
-            last_request_id: 0,
+            request: PendingRequest::new(),
         }
     }
 
@@ -83,15 +74,13 @@ impl TagCloud {
     /// The current tags remain available until the result arrives.
     ///
     /// Returns the id of the request.
-    pub(crate) const fn start_loading(&mut self) -> u64 {
-        self.last_request_id += 1;
-        self.pending_request_id = Some(self.last_request_id);
-        self.last_request_id
+    pub(crate) fn start_loading(&mut self) -> u64 {
+        self.request.start()
     }
 
     /// The request could not be sent.
-    pub(crate) const fn abort_loading(&mut self) {
-        self.pending_request_id = None;
+    pub(crate) fn abort_loading(&mut self) {
+        self.request.abort();
     }
 
     /// Results of outdated requests are discarded.
@@ -102,10 +91,9 @@ impl TagCloud {
         request_id: u64,
         result: Result<Vec<(String, usize)>, String>,
     ) -> bool {
-        if self.pending_request_id != Some(request_id) {
+        if self.request.finish(request_id).is_none() {
             return false;
         }
-        self.pending_request_id = None;
         match result {
             Ok(label_counts) => {
                 self.lowercase_labels = label_counts
@@ -129,7 +117,7 @@ impl TagCloud {
 
     #[must_use]
     pub(crate) const fn is_loading(&self) -> bool {
-        self.pending_request_id.is_some()
+        self.request.is_pending()
     }
 
     #[must_use]
@@ -349,7 +337,7 @@ pub(super) fn render_tags_cell(
         ui.painter().rect_stroke(
             cell_rect,
             CornerRadius::ZERO,
-            Stroke::new(DROP_TARGET_STROKE_WIDTH, selection_color),
+            drop_target_stroke(ui.visuals()),
             StrokeKind::Inside,
         );
         if ui.input(|input| input.pointer.any_released()) {
@@ -426,10 +414,7 @@ pub(super) fn render_tag_cloud_window(
         ctx.layer_painter(layer_id).rect_stroke(
             window_rect,
             ctx.global_style().visuals.window_corner_radius,
-            Stroke::new(
-                DROP_TARGET_STROKE_WIDTH,
-                ctx.global_style().visuals.selection.bg_fill,
-            ),
+            drop_target_stroke(&ctx.global_style().visuals),
             StrokeKind::Inside,
         );
         if ctx.input(|input| input.pointer.any_released()) {
@@ -653,9 +638,6 @@ pub(super) fn paint_dragged_tags(ctx: &Context) {
     let Some(dragged) = DragAndDrop::payload::<DraggedTags>(ctx) else {
         return;
     };
-    let Some(pointer_pos) = ctx.pointer_interact_pos() else {
-        return;
-    };
     let mut text = dragged
         .labels
         .iter()
@@ -664,18 +646,7 @@ pub(super) fn paint_dragged_tags(ctx: &Context) {
     if dragged.labels.len() > DRAGGED_TAGS_MAX_LABELS {
         text.push_str(", …");
     }
-    let style = ctx.global_style();
-    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("dragged-tags")));
-    let text_color = style.visuals.strong_text_color();
-    let galley = painter.layout_no_wrap(text, TextStyle::Body.resolve(&style), text_color);
-    let text_rect: Rect =
-        Align2::LEFT_CENTER.anchor_size(pointer_pos + DRAGGED_TAGS_POINTER_OFFSET, galley.size());
-    painter.rect_filled(
-        text_rect.expand(DRAGGED_TAGS_MARGIN),
-        style.visuals.menu_corner_radius,
-        style.visuals.window_fill,
-    );
-    painter.galley(text_rect.min, galley, text_color);
+    paint_dragged_text(ctx, text);
 }
 
 #[cfg(test)]

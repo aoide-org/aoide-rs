@@ -10,9 +10,9 @@ use std::{
 };
 
 use egui::{
-    Align, Align2, Button, Checkbox, Color32, CornerRadius, CursorIcon, DragAndDrop, FontId, Frame,
-    Key, Label, LayerId, Layout, Modifiers, OpenUrl, Order, PopupCloseBehavior, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
+    Align, Button, Checkbox, Color32, CornerRadius, CursorIcon, DragAndDrop, FontId, Frame, Key,
+    Label, LayerId, Layout, Modifiers, OpenUrl, Order, PopupCloseBehavior, Rect, RichText,
+    ScrollArea, Sense, TextEdit, TextStyle, Ui, Vec2,
     containers::menu::{MenuButton, MenuConfig},
     containers::scroll_area::ScrollAreaOutput,
     load::SizedTexture,
@@ -23,6 +23,7 @@ use itertools::Itertools as _;
 use aoide::{TrackUid, track::AdvisoryRating};
 
 use crate::library::{
+    playlist::EntriesEdit,
     track_search,
     ui::{
         ARTWORK_THUMBNAIL_IMAGE_SIZE, CustomTagsDelta, MultiTrackEdit, MultiTrackFields,
@@ -31,9 +32,10 @@ use crate::library::{
 };
 
 use super::{
-    MessageSender, TagCloud, TagCloudAction, TrackEditAction, TrackListColumnsAction,
-    TrackSearchAction, TrackSelection, TrackSelectionAction,
-    render::track_list_item_bpm,
+    MessageSender, PlaylistAction, TagCloud, TagCloudAction, TrackEditAction,
+    TrackListColumnsAction, TrackSearchAction, TrackSelection, TrackSelectionAction,
+    playlist_editor::DraggedTracks,
+    render::{drop_target_stroke, paint_dragged_text, track_list_item_bpm, track_list_item_label},
     tag_cloud::{
         TagEditing, TagSelection, paint_dragged_tags, render_tag_cloud_window, render_tags_cell,
     },
@@ -45,12 +47,6 @@ const COLUMNS_FILE_NAME: &str = "track_list_columns.json";
 const UNSYNCHRONIZED_MARKER: &str = "*";
 
 const COLUMN_MIN_WIDTH: f32 = 16.0;
-
-const COLUMN_DROP_MARKER_WIDTH: f32 = 2.0;
-
-const DRAGGED_COLUMN_LABEL_MARGIN: f32 = 4.0;
-
-const DRAGGED_COLUMN_LABEL_POINTER_OFFSET: Vec2 = Vec2::new(16.0, 0.0);
 
 const BUBBLE_HORIZONTAL_PADDING: f32 = 6.0;
 
@@ -600,6 +596,8 @@ pub(super) struct TrackListInteraction<'a> {
     pub(super) edit_error: Option<&'a str>,
     /// Editing the tags of tracks, if open.
     pub(super) tag_cloud: Option<&'a TagCloud>,
+    /// The title of the selected playlist, if tracks could be added.
+    pub(super) playlist_title: Option<&'a str>,
 }
 
 impl TrackListInteraction<'_> {
@@ -636,6 +634,7 @@ fn render_toolbar(ui: &mut Ui, msg_tx: &MessageSender, columns: &TrackListColumn
              Click tags to edit them with the tag cloud.\n\
              Ctrl+click to select multiple tracks, Shift+click to select a range.\n\
              Drag genres or column headers to reorder them.\n\
+             Drag tracks into the selected playlist to add them.\n\
              Page Up/Down scrolls the list by pages.",
         );
     });
@@ -682,7 +681,13 @@ pub(super) fn render_track_list(
             .striped(true)
             .resizable(true)
             .auto_shrink(false)
-            .sense(Sense::click())
+            // Tracks could be dragged into the selected playlist. Otherwise
+            // dragging scrolls the table.
+            .sense(if is_editable && interaction.playlist_title.is_some() {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            })
             .cell_layout(Layout::left_to_right(Align::Center));
         if table_state.columns != columns.selected {
             // Re-initialize the table from the widths of the columns.
@@ -822,25 +827,10 @@ fn render_dragged_column(
         painter.with_clip_rect(clip_rect).vline(
             marker_x,
             marker_top..=clip_rect.bottom(),
-            Stroke::new(COLUMN_DROP_MARKER_WIDTH, ui.visuals().selection.bg_fill),
+            drop_target_stroke(ui.visuals()),
         );
     }
-    let text_color = ui.visuals().strong_text_color();
-    let galley = painter.layout_no_wrap(
-        column.title().to_owned(),
-        TextStyle::Body.resolve(ui.style()),
-        text_color,
-    );
-    let text_rect = Align2::LEFT_CENTER.anchor_size(
-        pointer_pos + DRAGGED_COLUMN_LABEL_POINTER_OFFSET,
-        galley.size(),
-    );
-    painter.rect_filled(
-        text_rect.expand(DRAGGED_COLUMN_LABEL_MARGIN),
-        ui.visuals().menu_corner_radius,
-        ui.visuals().window_fill,
-    );
-    painter.galley(text_rect.min, galley, text_color);
+    paint_dragged_text(ui.ctx(), column.title().to_owned());
 
     if is_move && ui.input(|input| input.pointer.any_released()) {
         msg_tx.send_action(TrackListColumnsAction::Move {
@@ -861,6 +851,7 @@ fn render_track_list_row(
         is_track_editor_draft_modified,
         edit_error: _,
         tag_cloud: _,
+        playlist_title,
     } = ctx.interaction;
     let msg_tx = ctx.msg_tx;
     let is_edited = edited_entity_uid == Some(&item.entity_uid);
@@ -918,11 +909,22 @@ fn render_track_list_row(
     if !is_editable {
         return;
     }
-    if !is_edited {
+    if playlist_title.is_some() && response.drag_started() {
+        let track_uids = playlist_track_uids(item, track_selection);
+        let label = match track_uids.len() {
+            1 => track_list_item_label(item),
+            count => format!("{count} tracks"),
+        };
+        response.dnd_set_drag_payload(DraggedTracks { track_uids, label });
+    }
+    if !is_edited || playlist_title.is_some() {
         response.context_menu(|ui| {
-            if ui.button("Open track editor").clicked() {
+            if !is_edited && ui.button("Open track editor").clicked() {
                 msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
                 ui.close();
+            }
+            if let Some(playlist_title) = playlist_title {
+                render_add_to_playlist_button(ui, msg_tx, item, track_selection, playlist_title);
             }
         });
     }
@@ -936,6 +938,42 @@ fn render_track_list_row(
         msg_tx.send_action(TrackSelectionAction::Toggle(item.entity_uid.clone()));
     } else if !is_edited {
         msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
+    }
+}
+
+/// Add the clicked track or all selected tracks to the selected playlist.
+fn render_add_to_playlist_button(
+    ui: &mut Ui,
+    msg_tx: &MessageSender,
+    item: &TrackListItem,
+    track_selection: Option<&TrackSelection>,
+    playlist_title: &str,
+) {
+    let track_uids = playlist_track_uids(item, track_selection);
+    let text = match track_uids.len() {
+        1 => format!("Add to playlist “{playlist_title}”"),
+        count => format!("Add {count} selected tracks to playlist “{playlist_title}”"),
+    };
+    if ui.button(text).clicked() {
+        msg_tx.send_action(PlaylistAction::EditEntries(EntriesEdit::Append(track_uids)));
+        ui.close();
+    }
+}
+
+/// The tracks that are added to a playlist when clicking a track.
+///
+/// All selected tracks are added in the order of selection if the
+/// clicked track is selected.
+#[must_use]
+pub(super) fn playlist_track_uids(
+    item: &TrackListItem,
+    track_selection: Option<&TrackSelection>,
+) -> Vec<TrackUid> {
+    match track_selection {
+        Some(track_selection) if track_selection.contains(&item.entity_uid) => {
+            track_selection.entity_uids.clone()
+        }
+        _ => vec![item.entity_uid.clone()],
     }
 }
 
@@ -1073,7 +1111,7 @@ fn render_genres_cell(
     ui.painter().vline(
         marker_x,
         ui.max_rect().y_range(),
-        Stroke::new(COLUMN_DROP_MARKER_WIDTH, ui.visuals().selection.bg_fill),
+        drop_target_stroke(ui.visuals()),
     );
     if ui.input(|input| input.pointer.any_released()) {
         let mut reordered = genres.iter().map(String::as_str).collect::<Vec<_>>();

@@ -8,7 +8,7 @@ pub use self::artwork::ARTWORK_THUMBNAIL_IMAGE_SIZE;
 use self::artwork::{artwork_thumbnail_image, artwork_thumbnail_image_placeholder};
 
 mod track;
-pub use self::track::{TrackListItem, TrackYear};
+pub use self::track::{TrackLabel, TrackListItem, TrackYear, rounded_bpm};
 
 mod track_edit;
 pub use self::track_edit::{

@@ -154,6 +154,103 @@ impl TrackListItem {
     }
 }
 
+/// The tempo rounded to an integer value for display.
+#[must_use]
+pub fn rounded_bpm(bpm: Option<TempoBpm>) -> Option<u16> {
+    bpm.and_then(|bpm| {
+        let value = bpm.value().round();
+        if value > 0.0 && value < f64::from(u16::MAX) {
+            Some(value as u16)
+        } else {
+            None
+        }
+    })
+}
+
+/// The properties of a track for displaying it in a single line.
+///
+/// Formatted as `Artist - Title [Album by Album Artist] {BPM Key}`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrackLabel<'a> {
+    pub title: Option<&'a str>,
+    pub artist: Option<&'a str>,
+    pub album_title: Option<&'a str>,
+    pub album_artist: Option<&'a str>,
+    pub bpm: Option<TempoBpm>,
+    pub key: Option<KeySignature>,
+}
+
+impl<'a> TrackLabel<'a> {
+    #[must_use]
+    pub fn from_track(track: &'a aoide::Track) -> Self {
+        Self {
+            title: track.track_title(),
+            artist: track.track_artist(),
+            album_title: track.album_title(),
+            album_artist: track.album_artist(),
+            bpm: track.metrics.tempo_bpm,
+            key: track.metrics.key_signature,
+        }
+    }
+
+    #[must_use]
+    pub fn from_item(item: &'a TrackListItem) -> Self {
+        Self {
+            title: item.title.as_deref(),
+            artist: item.artist.as_deref(),
+            album_title: item.album_title.as_deref(),
+            album_artist: item.album_artist.as_deref(),
+            bpm: item.bpm,
+            key: item.key,
+        }
+    }
+}
+
+impl fmt::Display for TrackLabel<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            title,
+            artist,
+            album_title,
+            album_artist,
+            bpm,
+            key,
+        } = *self;
+        let title = title.unwrap_or("Untitled");
+        match (artist, album_title, album_artist) {
+            (Some(artist), Some(album_title), Some(album_artist)) => {
+                if artist == album_artist {
+                    write!(f, "{artist} - {title} [{album_title}]")?;
+                } else {
+                    write!(f, "{artist} - {title} [{album_title} by {album_artist}]")?;
+                }
+            }
+            (None, Some(album_title), Some(album_artist)) => {
+                write!(f, "{title} [{album_title} by {album_artist}]")?;
+            }
+            (Some(artist), Some(album_title), None) => {
+                write!(f, "{artist} - {title} [{album_title}]")?;
+            }
+            (Some(artist), None, _) => {
+                write!(f, "{artist} - {title}")?;
+            }
+            (None, Some(album_title), None) => {
+                write!(f, "{title} [{album_title}]")?;
+            }
+            (None, None, _) => {
+                f.write_str(title)?;
+            }
+        }
+        let key = key.map_or_default(|key| key.code().as_lancelot_str());
+        match (rounded_bpm(bpm), key.is_empty()) {
+            (Some(bpm), true) => write!(f, " {{{bpm}}}"),
+            (Some(bpm), false) => write!(f, " {{{bpm} {key}}}"),
+            (None, false) => write!(f, " {{{key}}}"),
+            (None, true) => Ok(()),
+        }
+    }
+}
+
 #[expect(clippy::missing_fields_in_debug)]
 impl fmt::Debug for TrackListItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -205,5 +302,31 @@ fn concat_faceted_track_tag_labels(
         None
     } else {
         Some(concat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aoide::music::tempo::TempoBpm;
+
+    use super::TrackLabel;
+
+    #[test]
+    fn track_label() {
+        let label = TrackLabel {
+            title: Some("Title"),
+            artist: Some("Artist"),
+            album_title: Some("Album"),
+            album_artist: Some("Artist"),
+            ..Default::default()
+        };
+        assert_eq!("Artist - Title [Album]", label.to_string());
+        let label = TrackLabel {
+            album_artist: Some("Various"),
+            bpm: Some(TempoBpm::new(127.6)),
+            ..label
+        };
+        assert_eq!("Artist - Title [Album by Various] {128}", label.to_string());
+        assert_eq!("Untitled", TrackLabel::default().to_string());
     }
 }
