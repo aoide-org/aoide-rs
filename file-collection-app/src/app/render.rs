@@ -139,14 +139,18 @@ impl RenderContext<'_> {
             msg_tx.send_action(EditorSettingsAction::SetWriteFiles(write_files));
         }
 
-        render_playlist_panel(
-            ui,
-            msg_tx,
-            mdl,
-            &mut ui_data.playlist_draft,
-            edit,
-            is_track_editor_draft_modified,
-        );
+        // The playlists are only shown together with the track search
+        // that provides the tracks for adding to a playlist.
+        if matches!(mdl.mode, Some(ModelMode::TrackSearch(_))) {
+            render_playlist_panel(
+                ui,
+                msg_tx,
+                mdl,
+                &mut ui_data.playlist_draft,
+                edit,
+                is_track_editor_draft_modified,
+            );
+        }
 
         // CentralPanel must be added after all other panels!
         if let Some(mdl_mode) = &mdl.mode {
