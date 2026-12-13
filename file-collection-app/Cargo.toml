@@ -44,7 +44,17 @@ features = ["macros", "rt-multi-thread"]
 [dependencies.eframe]
 version = "0.38.0"
 default-features = false
-features = ["clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"]
+features = [
+  "clipboard",
+  "default_fonts",
+  "glow",
+  "links",
+  # Restore the window size and state after restarts.
+  "persistence",
+  "system_fonts",
+  "wayland",
+  "x11",
+]
 
 [dependencies.egui]
 version = "0.38.0"

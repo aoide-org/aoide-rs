@@ -222,9 +222,15 @@ async fn main() {
         }
     }
 
+    let native_options = eframe::NativeOptions {
+        // Restore the window size and state (maximized) after restarts.
+        persist_window: true,
+        persistence_path: Some(config_dir.join(WINDOW_SETTINGS_FILE_NAME)),
+        ..Default::default()
+    };
     eframe::run_native(
         app_name(),
-        eframe::NativeOptions::default(),
+        native_options,
         Box::new(move |ctx| {
             let mdl = app::Model::new(library, config_dir);
             let app = App::new(ctx, rt, mdl);
@@ -310,6 +316,9 @@ async fn search_tracks_headless(
     }
     Ok(())
 }
+
+/// The file in the config directory that stores the window size and state.
+const WINDOW_SETTINGS_FILE_NAME: &str = "window_settings.ron";
 
 #[must_use]
 const fn app_name() -> &'static str {

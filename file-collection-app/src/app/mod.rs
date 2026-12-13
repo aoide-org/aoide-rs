@@ -133,6 +133,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frm: &mut Frame) {
         self.run_frame(ui);
     }
+
+    /// Only the window size and state are persisted by eframe.
+    ///
+    /// All other settings are persisted explicitly.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 impl App {
