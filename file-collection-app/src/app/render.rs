@@ -225,13 +225,6 @@ fn render_menu_bar(
     MenuBar::new().ui(ui, |ui| {
         ui.menu_button("Collection", |ui| {
             if ui
-                .add_enabled(!is_selecting, Button::new("Select music directory…"))
-                .on_hover_text("Switch collections or create a new one.")
-                .clicked()
-            {
-                msg_tx.send_action(MusicDirectoryAction::Select);
-            }
-            if ui
                 .add_enabled(
                     !is_selecting && library.could_synchronize_music_dir_task(),
                     Button::new("Synchronize music directory"),
@@ -242,6 +235,13 @@ fn render_menu_bar(
                 .clicked()
             {
                 msg_tx.send_action(MediaTrackerSyncAction::SpawnTask);
+            }
+            if ui
+                .add_enabled(!is_selecting, Button::new("Select music directory…"))
+                .on_hover_text("Switch collections or create a new one.")
+                .clicked()
+            {
+                msg_tx.send_action(MusicDirectoryAction::Select);
             }
             ui.separator();
             if ui
@@ -256,16 +256,6 @@ fn render_menu_bar(
             }
         });
         ui.menu_button("View", |ui| {
-            if ui
-                .add_enabled(
-                    !is_selecting && library.could_view_music_dir_list(),
-                    Button::new("Music directory list"),
-                )
-                .on_hover_text("List all folders of the music directory with their track count.")
-                .clicked()
-            {
-                msg_tx.send_action(MediaTrackerDirListAction::OpenView);
-            }
             let is_playlists_open = mdl.playlist_editor.is_some();
             if ui
                 .add_enabled(
@@ -281,6 +271,16 @@ fn render_menu_bar(
                     PlaylistAction::Open
                 });
                 ui.close();
+            }
+            if ui
+                .add_enabled(
+                    !is_selecting && library.could_view_music_dir_list(),
+                    Button::new("Music directory list"),
+                )
+                .on_hover_text("List all folders of the music directory with their track count.")
+                .clicked()
+            {
+                msg_tx.send_action(MediaTrackerDirListAction::OpenView);
             }
             ui.separator();
             render_font_size_menu_items(ui, msg_tx, mdl);
