@@ -48,7 +48,7 @@ repos:
           # Differs from default_stages (see above)
           - commit-msg
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1-1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
   - repo: https://github.com/codespell-project/codespell
@@ -77,7 +77,7 @@ repos:
       - id: check-json5
   # Markdown
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
+    rev: v0.25.0
     hooks:
       - id: markdownlint-cli2
         exclude: |
@@ -86,7 +86,7 @@ repos:
           )
   # Format code with oxfmt for supported file types.
   - repo: https://github.com/oxc-project/mirrors-oxfmt
-    rev: v0.83.0
+    rev: v0.84.0
     hooks:
       - id: oxfmt
         types_or:
