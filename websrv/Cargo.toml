@@ -51,7 +51,7 @@ aoide-websrv-axum-sqlite = { workspace = true, features = ["json-schema"] }
 
 # mimalloc
 [dependencies.mimalloc]
-version = "0.1.52"
+version = "3.7.3"
 optional = true
 
 # launcher-ui
