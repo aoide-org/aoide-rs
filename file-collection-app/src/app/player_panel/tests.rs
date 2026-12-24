@@ -15,6 +15,16 @@ const TRACK_ID: TrackId = 1;
 
 const DURATION: Duration = Duration::from_secs(100);
 
+fn bins(levels: &[f32]) -> Vec<WaveformBin> {
+    levels
+        .iter()
+        .map(|&level| WaveformBin {
+            level,
+            ..Default::default()
+        })
+        .collect()
+}
+
 fn playback(num_tracks: usize) -> Playback {
     Playback {
         queue: (1..=num_tracks)
@@ -28,7 +38,7 @@ fn playback(num_tracks: usize) -> Playback {
             is_playing: true,
             duration: Some(DURATION),
             waveform: Some(Waveform {
-                bins: vec![0.0, 0.5, 1.0],
+                bins: bins(&[0.0, 0.5, 1.0]),
                 duration: DURATION,
             }),
             artwork_texture: None,
@@ -101,14 +111,33 @@ fn waveform_positions() {
 }
 
 #[test]
-fn line_levels_cover_all_bins() {
-    let bins = [0.1, 0.9, 0.3, 0.2];
+fn lines_cover_all_bins() {
+    let bins = bins(&[0.1, 0.9, 0.3, 0.2]);
+    let line_level = |bins, index, num_lines| loudest_bin(bins, index, num_lines).level;
     assert_eq!(0.9, line_level(&bins, 0, 2));
     assert_eq!(0.3, line_level(&bins, 1, 2));
     // More lines than bins.
     assert_eq!(0.1, line_level(&bins, 0, 8));
     assert_eq!(0.2, line_level(&bins, 7, 8));
     assert_eq!(0.0, line_level(&[], 0, 8));
+}
+
+#[test]
+fn colors_of_frequency_bands() {
+    let bands = |low, mid, high| Bands { low, mid, high };
+    assert_eq!(None, bands_color(Bands::default(), 1.0));
+    assert_eq!(
+        Some(Color32::from_rgb(255, 0, 0)),
+        bands_color(bands(0.1, 0.0, 0.0), 1.0)
+    );
+    assert_eq!(
+        Some(Color32::from_rgb(0, 255, 0)),
+        bands_color(bands(0.0, 0.1, 0.0), 1.0)
+    );
+    assert_eq!(
+        Some(Color32::from_rgb(204, 102, 51)),
+        bands_color(bands(1.0, 0.5, 0.25), 0.8)
+    );
 }
 
 #[test]

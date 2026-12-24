@@ -6,15 +6,15 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use egui::{
-    Align, Button, ColorImage, Context, Image, Label, Layout, Rect, RichText, Sense, Stroke,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    Align, Button, Color32, ColorImage, Context, Image, Label, Layout, Rect, RichText, Sense,
+    Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use aoide::TrackUid;
 
 use crate::{
     library::ui::TrackListItem,
-    player::{AudioPlayer, Event, EventKind, TrackId, Waveform},
+    player::{AudioPlayer, Bands, Event, EventKind, TrackId, Waveform, WaveformBin},
 };
 
 use super::{MessageSender, Model, ModelMode, PlayerAction, render::track_list_item_label};
@@ -34,6 +34,12 @@ const TRACK_LABEL_MAX_WIDTH: f32 = 300.0;
 const WAVEFORM_LINE_DISTANCE: f32 = 2.0;
 
 const WAVEFORM_LINE_WIDTH: f32 = 1.5;
+
+/// The opacity of the part that has already been played.
+const WAVEFORM_PLAYED_OPACITY: f32 = 0.4;
+
+/// Bright colors are invisible on a bright background.
+const WAVEFORM_LIGHT_MODE_BRIGHTNESS: f32 = 0.75;
 
 struct QueuedTrack {
     file_path: PathBuf,
@@ -382,20 +388,24 @@ fn render_waveform(
     let duration = duration?;
 
     let position_x = position_to_x(rect, position, duration);
-    let played_color = visuals.selection.bg_fill;
     let remaining_color = visuals.weak_text_color();
     if let Some(waveform) = waveform {
         let num_lines = (rect.width() / WAVEFORM_LINE_DISTANCE) as usize;
         for index in 0..num_lines {
             let x = rect.left() + (index as f32 + 0.5) * WAVEFORM_LINE_DISTANCE;
-            let half_height = (line_level(&waveform.bins, index, num_lines) * rect.height() / 2.0)
+            let bin = loudest_bin(&waveform.bins, index, num_lines);
+            let half_height = (bin.level * rect.height() / 2.0)
                 // Display a thin line for silence.
                 .max(0.5);
-            let color = if x < position_x {
-                played_color
+            let brightness = if visuals.dark_mode {
+                1.0
             } else {
-                remaining_color
+                WAVEFORM_LIGHT_MODE_BRIGHTNESS
             };
+            let mut color = bands_color(bin.bands, brightness).unwrap_or(remaining_color);
+            if x < position_x {
+                color = color.gamma_multiply(WAVEFORM_PLAYED_OPACITY);
+            }
             painter.vline(
                 x,
                 rect.center().y - half_height..=rect.center().y + half_height,
@@ -435,13 +445,41 @@ fn render_waveform(
 
 /// The loudest bin that is covered by a line of the waveform.
 #[must_use]
-fn line_level(bins: &[f32], index: usize, num_lines: usize) -> f32 {
+fn loudest_bin(bins: &[WaveformBin], index: usize, num_lines: usize) -> WaveformBin {
     if bins.is_empty() {
-        return 0.0;
+        return WaveformBin::default();
     }
     let start = index * bins.len() / num_lines;
     let end = ((index + 1) * bins.len() / num_lines).max(start + 1);
-    bins[start..end].iter().copied().fold(0.0, f32::max)
+    bins[start..end]
+        .iter()
+        .copied()
+        .fold(WaveformBin::default(), |loudest, bin| {
+            if bin.level > loudest.level {
+                bin
+            } else {
+                loudest
+            }
+        })
+}
+
+/// Low/mid/high frequencies as red/green/blue, like Rekordbox.
+///
+/// The strongest band determines the brightness, because the level is
+/// already visible as the height. Returns `None` for silence.
+#[must_use]
+fn bands_color(bands: Bands, brightness: f32) -> Option<Color32> {
+    let Bands { low, mid, high } = bands;
+    let max = low.max(mid).max(high);
+    if max <= 0.0 {
+        return None;
+    }
+    let component = |value: f32| (value / max * brightness * 255.0).round() as u8;
+    Some(Color32::from_rgb(
+        component(low),
+        component(mid),
+        component(high),
+    ))
 }
 
 #[must_use]

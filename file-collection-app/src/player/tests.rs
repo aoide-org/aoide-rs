@@ -59,7 +59,7 @@ fn analyze_file() {
     let file = audio_file(wav_file(&[1000, 4000]), "wav");
     let waveform = Waveform::analyze(file.decoder().unwrap(), || false).unwrap();
     assert_eq!(Duration::from_secs(2), waveform.duration);
-    assert!((waveform.bins[0] - 0.25).abs() < 1e-3);
+    assert!((waveform.bins[0].level - 0.25).abs() < 1e-3);
 }
 
 #[test]

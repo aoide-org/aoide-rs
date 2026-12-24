@@ -25,8 +25,11 @@ use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source as _, cpal};
 mod artwork;
 pub use self::artwork::Artwork;
 
+mod bands;
+pub use self::bands::Bands;
+
 mod waveform;
-pub use self::waveform::Waveform;
+pub use self::waveform::{Waveform, WaveformBin};
 
 /// How often to check if the track has finished while playing.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
