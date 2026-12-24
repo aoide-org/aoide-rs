@@ -25,11 +25,8 @@ use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source as _, cpal};
 mod artwork;
 pub use self::artwork::Artwork;
 
-mod bands;
-pub use self::bands::Bands;
-
 mod waveform;
-pub use self::waveform::{Waveform, WaveformBin};
+pub use self::waveform::Waveform;
 
 /// How often to check if the track has finished while playing.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -414,11 +411,13 @@ impl Worker {
                         return;
                     }
                 };
-                if let Some(waveform) = Waveform::analyze(decoder, is_aborted) {
-                    on_event(Event {
+                match Waveform::analyze(decoder, is_aborted) {
+                    Ok(Some(waveform)) => on_event(Event {
                         track_id,
                         kind: EventKind::WaveformAnalyzed(waveform),
-                    });
+                    }),
+                    Ok(None) => (),
+                    Err(err) => log::warn!("Failed to analyze waveform: {err:#}"),
                 }
             });
         if let Err(err) = spawned {

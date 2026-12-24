@@ -349,6 +349,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "aoide",
+ "audio-viz",
  "clap",
  "data-encoding",
  "diesel",
@@ -659,6 +660,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "audio-viz"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99e56a9fa3f2b945f1be14f6a999c78bd432f8ed51f0156863045f5a1261becc"
+dependencies = [
+ "biquad",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -813,6 +823,15 @@ dependencies = [
  "libm",
  "num-bigint",
  "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "biquad"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dee8f423f64504139bdc53d7fbe6a1cd8eff4f354be3652e7cf26385c9f1cb4"
+dependencies = [
  "num-traits",
 ]
 

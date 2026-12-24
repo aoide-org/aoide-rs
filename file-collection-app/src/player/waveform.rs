@@ -5,115 +5,83 @@
 
 use std::time::Duration;
 
+use audio_viz::{
+    FilteredWaveformBin, ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig,
+    downsample_bins, normalize_bins,
+};
 use rodio::Source;
-
-use super::bands::{BandSplitter, Bands};
 
 /// The maximum horizontal resolution of a waveform.
 const MAX_BINS: usize = 2000;
 
-/// The number of frames that are aggregated while decoding.
-///
-/// The total number of frames is not known reliably in advance.
+/// How often to check if the analysis has been aborted.
 const FRAMES_PER_BLOCK: usize = 1024;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct WaveformBin {
-    /// The loudness (RMS), normalized to the range 0..=1.
-    pub level: f32,
-    /// The peaks of all frequency bands.
-    ///
-    /// Not normalized, i.e. only the ratios are meaningful.
-    pub bands: Bands,
-}
+/// The same frequency bands as the colored waveform preview (RGB) of Rekordbox.
+///
+/// These parameters are not documented officially. They have been determined
+/// by reverse engineering, see also:
+/// <https://github.com/chrisle/rbxport/blob/71f9ba908bc410dd978dc2e21b53565d0411800e/crates/rbl-analysis/docs/algorithms/rekordbox-waveforms.md>
+const FILTER_FREQS: ThreeBandFilterFreqConfig = ThreeBandFilterFreqConfig {
+    low_lp_hz: 200.0,
+    low_hp_hz: 200.0,
+    high_lp_hz: 2000.0,
+    high_hp_hz: 2000.0,
+};
 
 /// The loudness and frequencies of a track over time.
 #[derive(Debug, PartialEq)]
 pub struct Waveform {
-    /// Equally spaced.
-    pub bins: Vec<WaveformBin>,
+    /// Equally spaced and normalized, i.e. the energy of the loudest bin is 1.
+    pub bins: Vec<FilteredWaveformBin>,
     /// The duration of the decoded audio.
     pub duration: Duration,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Block {
-    sum_of_squares: f64,
-    num_samples: usize,
-    band_peaks: Bands,
 }
 
 impl Waveform {
     /// Decode and analyze all samples.
     ///
-    /// Returns `None` if aborted.
+    /// Returns `None` if aborted. Fails if the sample rate is too low.
     pub(super) fn analyze(
         mut source: impl Source,
         mut is_aborted: impl FnMut() -> bool,
-    ) -> Option<Self> {
+    ) -> anyhow::Result<Option<Self>> {
+        let mut filter = WaveformFilter::new(WaveformFilterConfig {
+            sample_rate_hz: source.sample_rate().get() as f32,
+            filter_freqs: FILTER_FREQS,
+            ..Default::default()
+        })?;
         let mut duration_secs = 0.0;
-        let mut blocks = Vec::new();
-        let mut band_splitter = BandSplitter::new(source.sample_rate().get());
+        let mut bins = Vec::new();
+        let mut frame = Vec::new();
         loop {
             if is_aborted() {
-                return None;
+                return Ok(None);
             }
             let num_channels = usize::from(source.channels().get());
             let sample_rate = source.sample_rate().get();
-            let mut block = Block::default();
-            let mut frame_sum = 0.0;
+            let mut num_samples = 0;
             for sample in source.by_ref().take(FRAMES_PER_BLOCK * num_channels) {
-                block.sum_of_squares += f64::from(sample) * f64::from(sample);
-                block.num_samples += 1;
-                frame_sum += sample;
-                if block.num_samples.is_multiple_of(num_channels) {
-                    let bands = band_splitter.process(frame_sum / num_channels as f32);
-                    block.band_peaks = block.band_peaks.peak(bands);
-                    frame_sum = 0.0;
+                num_samples += 1;
+                frame.push(sample);
+                if frame.len() == num_channels {
+                    bins.extend(filter.add_frame(&frame));
+                    frame.clear();
                 }
             }
-            if block.num_samples == 0 {
+            if num_samples == 0 {
                 break;
             }
-            duration_secs +=
-                block.num_samples as f64 / num_channels as f64 / f64::from(sample_rate);
-            blocks.push(block);
+            duration_secs += f64::from(num_samples) / num_channels as f64 / f64::from(sample_rate);
         }
-        Some(Self {
-            bins: normalized_bins(&blocks, MAX_BINS),
+        bins.extend(filter.finish());
+        let mut bins = downsample_bins(&bins, MAX_BINS);
+        normalize_bins(&mut bins);
+        Ok(Some(Self {
+            bins,
             duration: Duration::from_secs_f64(duration_secs),
-        })
+        }))
     }
-}
-
-/// Aggregate consecutive blocks and scale the loudest bin to 1.
-#[must_use]
-fn normalized_bins(blocks: &[Block], max_bins: usize) -> Vec<WaveformBin> {
-    let num_bins = blocks.len().min(max_bins);
-    let mut bins = (0..num_bins)
-        .map(|index| {
-            let start = index * blocks.len() / num_bins;
-            let end = (index + 1) * blocks.len() / num_bins;
-            let total = blocks[start..end]
-                .iter()
-                .fold(Block::default(), |total, block| Block {
-                    sum_of_squares: total.sum_of_squares + block.sum_of_squares,
-                    num_samples: total.num_samples + block.num_samples,
-                    band_peaks: total.band_peaks.peak(block.band_peaks),
-                });
-            WaveformBin {
-                level: (total.sum_of_squares / total.num_samples as f64).sqrt() as f32,
-                bands: total.band_peaks,
-            }
-        })
-        .collect::<Vec<_>>();
-    let max = bins.iter().map(|bin| bin.level).fold(0.0, f32::max);
-    if max > 0.0 {
-        for bin in &mut bins {
-            bin.level /= max;
-        }
-    }
-    bins
 }
 
 #[cfg(test)]
@@ -143,10 +111,12 @@ mod tests {
                 if index % 4 < 2 { amplitude } else { -amplitude }
             })
             .collect();
-        let waveform = Waveform::analyze(stereo(samples), || false).unwrap();
+        let waveform = Waveform::analyze(stereo(samples), || false)
+            .unwrap()
+            .unwrap();
         assert!((waveform.duration.as_secs_f64() - 2.0).abs() < 1e-6);
-        let first = waveform.bins.first().unwrap().level;
-        let last = waveform.bins.last().unwrap().level;
+        let first = waveform.bins.first().unwrap().all.energy;
+        let last = waveform.bins.last().unwrap().all.energy;
         assert!((first - 0.25).abs() < 1e-3, "{first}");
         assert!((last - 1.0).abs() < 1e-3, "{last}");
     }
@@ -165,42 +135,82 @@ mod tests {
                 (std::f32::consts::TAU * frequency * secs).sin()
             })
             .collect();
-        let waveform = Waveform::analyze(stereo(samples), || false).unwrap();
+        let waveform = Waveform::analyze(stereo(samples), || false)
+            .unwrap()
+            .unwrap();
         let num_bins = waveform.bins.len();
-        let bass = waveform.bins[num_bins / 4].bands;
+        let bass = waveform.bins[num_bins / 4].peak();
         assert!(bass.low > 0.9 && bass.mid < 0.1 && bass.high < 0.1);
-        let treble = waveform.bins[num_bins * 3 / 4].bands;
+        let treble = waveform.bins[num_bins * 3 / 4].peak();
         assert!(treble.low < 0.1 && treble.mid < 0.1 && treble.high > 0.9);
     }
 
     #[test]
     fn silence_and_empty() {
-        let silence = Waveform::analyze(stereo(vec![0.0; 4096]), || false).unwrap();
-        assert_ne!(silence.bins, [] as [WaveformBin; 0]);
+        let silence = Waveform::analyze(stereo(vec![0.0; 4096]), || false)
+            .unwrap()
+            .unwrap();
+        assert_ne!(silence.bins, []);
         assert!(
             silence
                 .bins
                 .iter()
-                .all(|bin| *bin == WaveformBin::default())
+                .all(|bin| *bin == FilteredWaveformBin::default())
         );
-        let empty = Waveform::analyze(stereo(vec![]), || false).unwrap();
-        assert_eq!(empty.bins, [] as [WaveformBin; 0]);
+        let empty = Waveform::analyze(stereo(vec![]), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(empty.bins, []);
         assert_eq!(Duration::ZERO, empty.duration);
     }
 
     #[test]
     fn number_of_bins_is_limited() {
-        let block = Block {
-            sum_of_squares: 1.0,
-            num_samples: 1,
-            band_peaks: Bands::default(),
-        };
-        assert_eq!(10, normalized_bins(&[block; 25], 10).len());
-        assert_eq!(3, normalized_bins(&[block; 3], 10).len());
+        let samples = vec![0.0; 2 * 20 * SAMPLE_RATE as usize];
+        let waveform = Waveform::analyze(stereo(samples), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(MAX_BINS, waveform.bins.len());
+        assert_eq!(Duration::from_secs(20), waveform.duration);
+    }
+
+    /// The loudness is not limited by the peak value of a sine wave.
+    #[test]
+    fn loud_passages_are_not_flattened() {
+        // 1 second each
+        let samples = (0..4 * SAMPLE_RATE)
+            .map(|index| {
+                let amplitude = if index < 2 * SAMPLE_RATE { 0.8 } else { 1.0 };
+                // Square wave
+                if index % 200 < 100 {
+                    amplitude
+                } else {
+                    -amplitude
+                }
+            })
+            .collect();
+        let waveform = Waveform::analyze(stereo(samples), || false)
+            .unwrap()
+            .unwrap();
+        let first = waveform.bins.first().unwrap().all.energy;
+        assert!((first - 0.8).abs() < 1e-3, "{first}");
+    }
+
+    #[test]
+    fn sample_rate_too_low() {
+        let source = SamplesBuffer::new(
+            NonZero::new(1).unwrap(),
+            NonZero::new(4000).unwrap(),
+            vec![0.0; 4000],
+        );
+        assert!(Waveform::analyze(source, || false).is_err());
     }
 
     #[test]
     fn abort() {
-        assert_eq!(None, Waveform::analyze(stereo(vec![0.0; 4096]), || true));
+        assert_eq!(
+            None,
+            Waveform::analyze(stereo(vec![0.0; 4096]), || true).unwrap()
+        );
     }
 }

@@ -80,6 +80,10 @@ features = [
   "wav",
 ]
 
+# Waveform analysis
+[dependencies.audio-viz]
+version = "0.10.0"
+
 # Spotify integration
 [dependencies.data-encoding]
 workspace = true

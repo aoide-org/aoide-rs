@@ -6,15 +6,19 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use egui::{
-    Align, Button, Color32, ColorImage, Context, Image, Label, Layout, Mesh, Pos2, Rect, Rgba,
-    RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+    Align, Button, Color32, ColorImage, Context, Image, Label, Layout, Mesh, Pos2, Rect, RichText,
+    Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use aoide::TrackUid;
+use audio_viz::{
+    FilteredWaveformBin, FilteredWaveformVal, SpectralColorConfig, blended_spectral_colors,
+    loudest_bins,
+};
 
 use crate::{
     library::ui::TrackListItem,
-    player::{AudioPlayer, Bands, Event, EventKind, TrackId, Waveform, WaveformBin},
+    player::{AudioPlayer, Event, EventKind, TrackId, Waveform},
 };
 
 use super::{MessageSender, Model, ModelMode, PlayerAction, render::track_list_item_label};
@@ -33,21 +37,8 @@ const TRACK_LABEL_MAX_WIDTH: f32 = 300.0;
 /// The horizontal distance between the columns of the waveform.
 const WAVEFORM_COLUMN_DISTANCE: f32 = 1.0;
 
-/// The number of adjacent columns on each side for blending colors.
-const WAVEFORM_BLEND_RADIUS: usize = 12;
-
 /// The opacity at the upper and lower edge, relative to the center.
 const WAVEFORM_EDGE_OPACITY: f32 = 0.45;
-
-/// How much of the white component is removed from blended colors.
-///
-/// Otherwise passages that cover all frequencies would appear almost white.
-const WAVEFORM_WHITE_REDUCTION: f32 = 0.8;
-
-/// Softer than the primary colors red/green/blue.
-const LOW_COLOR: Color32 = Color32::from_rgb(255, 60, 50);
-const MID_COLOR: Color32 = Color32::from_rgb(70, 220, 110);
-const HIGH_COLOR: Color32 = Color32::from_rgb(70, 130, 255);
 
 /// The opacity of the part that has already been played.
 const WAVEFORM_PLAYED_OPACITY: f32 = 0.5;
@@ -453,24 +444,29 @@ fn render_waveform(
 #[must_use]
 fn waveform_mesh(
     rect: Rect,
-    bins: &[WaveformBin],
+    bins: &[FilteredWaveformBin],
     position_x: f32,
     brightness: f32,
     silence_color: Color32,
 ) -> Mesh {
     let num_columns = (rect.width() / WAVEFORM_COLUMN_DISTANCE) as usize;
-    let columns = (0..num_columns)
-        .map(|index| loudest_bin(bins, index, num_columns))
-        .collect::<Vec<_>>();
+    let columns = loudest_bins(bins, num_columns);
+    let colors = blended_spectral_colors(
+        &columns.iter().map(color_val).collect::<Vec<_>>(),
+        &SpectralColorConfig {
+            brightness,
+            ..Default::default()
+        },
+    );
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(3 * num_columns);
     mesh.reserve_triangles(4 * num_columns);
-    for (index, bin) in columns.iter().enumerate() {
+    for (index, (bin, color)) in columns.iter().zip(colors).enumerate() {
         let x = rect.left() + (index as f32 + 0.5) * WAVEFORM_COLUMN_DISTANCE;
-        let half_height = (bin.level * rect.height() / 2.0)
+        let half_height = (bin.all.energy * rect.height() / 2.0)
             // Display a thin line for silence.
             .max(0.5);
-        let mut color = blended_color(&columns, index, brightness).unwrap_or(silence_color);
+        let mut color = color.map_or(silence_color, color_from_rgb);
         if x < position_x {
             color = color.gamma_multiply(WAVEFORM_PLAYED_OPACITY);
         }
@@ -491,74 +487,22 @@ fn waveform_mesh(
     mesh
 }
 
-/// The loudest bin that is covered by a column of the waveform.
+/// Determines the color of a bin.
+///
+/// The peaks of the bands are mixed, because their energy is dominated by the
+/// bass. Louder bins contribute more when blending the colors of adjacent bins.
 #[must_use]
-fn loudest_bin(bins: &[WaveformBin], index: usize, num_columns: usize) -> WaveformBin {
-    if bins.is_empty() {
-        return WaveformBin::default();
-    }
-    let start = index * bins.len() / num_columns;
-    let end = ((index + 1) * bins.len() / num_columns).max(start + 1);
-    bins[start..end]
-        .iter()
-        .copied()
-        .fold(WaveformBin::default(), |loudest, bin| {
-            if bin.level > loudest.level {
-                bin
-            } else {
-                loudest
-            }
-        })
+const fn color_val(bin: &FilteredWaveformBin) -> FilteredWaveformVal {
+    let mut val = bin.peak();
+    val.all = bin.all.energy;
+    val
 }
 
-/// Blend the color of a column with those of the adjacent columns.
-///
-/// Both close and loud columns contribute more. The strongest component is
-/// scaled to the given brightness, because the level is already visible as
-/// the height. Returns `None` for silence.
+/// All components are in the range `0..=1`.
 #[must_use]
-fn blended_color(columns: &[WaveformBin], index: usize, brightness: f32) -> Option<Color32> {
-    let start = index.saturating_sub(WAVEFORM_BLEND_RADIUS);
-    let end = (index + WAVEFORM_BLEND_RADIUS + 1).min(columns.len());
-    let sum = (start..end)
-        .filter_map(|other| {
-            let bin = columns[other];
-            let proximity = (WAVEFORM_BLEND_RADIUS + 1 - index.abs_diff(other)) as f32;
-            Some(bands_color(bin.bands)? * (proximity * bin.level))
-        })
-        .fold(Rgba::TRANSPARENT, |sum, color| sum + color);
-    let components = [sum.r(), sum.g(), sum.b()];
-    let max = components.into_iter().fold(0.0, f32::max);
-    if max <= 0.0 {
-        return None;
-    }
-    let white = WAVEFORM_WHITE_REDUCTION * components.into_iter().fold(max, f32::min);
-    let [r, g, b] = components.map(|component| (component - white) / (max - white));
-    let color = Color32::from(Rgba::from_rgb(r, g, b));
-    let scale = |component: u8| (f32::from(component) * brightness).round() as u8;
-    Some(Color32::from_rgb(
-        scale(color.r()),
-        scale(color.g()),
-        scale(color.b()),
-    ))
-}
-
-/// Mix the colors of low/mid/high frequencies according to their energy.
-///
-/// Mixing in linear color space prevents muddy transitions. Returns `None`
-/// for silence.
-#[must_use]
-fn bands_color(bands: Bands) -> Option<Rgba> {
-    let [low, mid, high] = [bands.low, bands.mid, bands.high].map(|peak| peak * peak);
-    let sum = low + mid + high;
-    if sum <= 0.0 {
-        return None;
-    }
-    Some(
-        Rgba::from(LOW_COLOR) * (low / sum)
-            + Rgba::from(MID_COLOR) * (mid / sum)
-            + Rgba::from(HIGH_COLOR) * (high / sum),
-    )
+fn color_from_rgb((red, green, blue): (f32, f32, f32)) -> Color32 {
+    let [red, green, blue] = [red, green, blue].map(|component| (component * 255.0).round() as u8);
+    Color32::from_rgb(red, green, blue)
 }
 
 #[must_use]

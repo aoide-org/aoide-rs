@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use audio_viz::WaveformBin;
 use egui::{Panel, Pos2, RawInput};
 
 use crate::{
@@ -15,14 +16,14 @@ const TRACK_ID: TrackId = 1;
 
 const DURATION: Duration = Duration::from_secs(100);
 
-fn bins(levels: &[f32]) -> Vec<WaveformBin> {
-    levels
-        .iter()
-        .map(|&level| WaveformBin {
-            level,
-            ..Default::default()
-        })
-        .collect()
+fn bin(energy: f32, low: f32, mid: f32, high: f32) -> FilteredWaveformBin {
+    let bin = |peak| WaveformBin { peak, energy };
+    FilteredWaveformBin {
+        all: bin(1.0),
+        low: bin(low),
+        mid: bin(mid),
+        high: bin(high),
+    }
 }
 
 fn playback(num_tracks: usize) -> Playback {
@@ -38,7 +39,9 @@ fn playback(num_tracks: usize) -> Playback {
             is_playing: true,
             duration: Some(DURATION),
             waveform: Some(Waveform {
-                bins: bins(&[0.0, 0.5, 1.0]),
+                bins: [0.0, 0.5, 1.0]
+                    .map(|energy| bin(energy, 0.0, 0.0, 0.0))
+                    .to_vec(),
                 duration: DURATION,
             }),
             artwork_texture: None,
@@ -111,72 +114,37 @@ fn waveform_positions() {
 }
 
 #[test]
-fn columns_cover_all_bins() {
-    let bins = bins(&[0.1, 0.9, 0.3, 0.2]);
-    let column_level = |bins, index, num_columns| loudest_bin(bins, index, num_columns).level;
-    assert_eq!(0.9, column_level(&bins, 0, 2));
-    assert_eq!(0.3, column_level(&bins, 1, 2));
-    // More columns than bins.
-    assert_eq!(0.1, column_level(&bins, 0, 8));
-    assert_eq!(0.2, column_level(&bins, 7, 8));
-    assert_eq!(0.0, column_level(&[], 0, 8));
-}
-
-fn bin(low: f32, mid: f32, high: f32) -> WaveformBin {
-    WaveformBin {
-        level: 1.0,
-        bands: Bands { low, mid, high },
-    }
-}
-
-#[test]
-fn colors_of_frequency_bands() {
-    let color = |bin| blended_color(&[bin], 0, 1.0);
-    assert_eq!(None, color(bin(0.0, 0.0, 0.0)));
-    // Independent of the absolute values.
-    assert_eq!(color(bin(0.1, 0.0, 0.0)), color(bin(0.5, 0.0, 0.0)));
-    let low = color(bin(0.5, 0.0, 0.0)).unwrap();
-    assert!(low.r() == 255 && low.g() < 64 && low.b() < 64, "{low:?}");
-    let high = color(bin(0.0, 0.0, 0.5)).unwrap();
-    assert!(
-        high.r() < 64 && high.g() < 128 && high.b() == 255,
-        "{high:?}"
-    );
-    let mixed = color(bin(0.5, 0.5, 0.0)).unwrap();
-    assert!(
-        mixed.r() > 200 && mixed.g() > 150 && mixed.b() < 120,
-        "{mixed:?}"
-    );
-    let darker = blended_color(&[bin(0.1, 0.0, 0.0)], 0, 0.5).unwrap();
-    assert_eq!(128, darker.r());
-}
-
-#[test]
-fn colors_of_adjacent_columns_are_blended() {
-    let mut columns = vec![bin(0.5, 0.0, 0.0); 20];
-    columns.extend([bin(0.0, 0.0, 0.5); 20]);
-    let color = |index| blended_color(&columns, index, 1.0).unwrap();
-    assert_eq!(color(0), color(1));
-    assert_eq!(color(38), color(39));
-    assert_ne!(color(0), color(39));
-    // Gradual transition from low to high.
-    for index in 0..39 {
-        let (left, right) = (color(index), color(index + 1));
-        assert!(left.r() >= right.r() && left.b() <= right.b());
-    }
-    assert!(color(19).r().abs_diff(color(20).r()) < 64);
-}
-
-#[test]
 fn mesh_of_waveform() {
     let rect = Rect::from_min_size(Pos2::new(10.0, 0.0), Vec2::new(100.0, 40.0));
-    for bins in [vec![], vec![bin(0.5, 0.2, 0.1); 3]] {
+    for bins in [vec![], vec![bin(1.0, 0.5, 0.2, 0.1); 3]] {
         let mesh = waveform_mesh(rect, &bins, 50.0, 1.0, Color32::GRAY);
         assert!(mesh.is_valid());
         assert_eq!(3 * 100, mesh.vertices.len());
         assert_eq!(4 * 99, mesh.indices.len() / 3);
         assert!(rect.contains_rect(mesh.calc_bounds()));
     }
+}
+
+#[test]
+fn colors_of_waveform() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 40.0));
+    // The color at the center of the first column
+    let color = |bin, position_x, brightness| {
+        waveform_mesh(rect, &[bin], position_x, brightness, Color32::GRAY).vertices[1].color
+    };
+    let low = color(bin(1.0, 0.5, 0.0, 0.0), 0.0, 1.0);
+    assert!(low.r() == 255 && low.g() < 64 && low.b() < 64, "{low:?}");
+    let high = color(bin(1.0, 0.0, 0.0, 0.5), 0.0, 1.0);
+    assert!(
+        high.r() < 64 && high.g() < 128 && high.b() == 255,
+        "{high:?}"
+    );
+    let darker = color(bin(1.0, 0.5, 0.0, 0.0), 0.0, 0.5);
+    assert!(darker.r().abs_diff(128) <= 1, "{darker:?}");
+    // Silence
+    assert_eq!(Color32::GRAY, color(bin(0.0, 0.0, 0.0, 0.0), 0.0, 1.0));
+    // The part that has already been played is dimmed.
+    assert!(color(bin(1.0, 0.5, 0.0, 0.0), 5.0, 1.0).a() < 255);
 }
 
 #[test]
