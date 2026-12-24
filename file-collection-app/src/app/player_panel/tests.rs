@@ -111,33 +111,72 @@ fn waveform_positions() {
 }
 
 #[test]
-fn lines_cover_all_bins() {
+fn columns_cover_all_bins() {
     let bins = bins(&[0.1, 0.9, 0.3, 0.2]);
-    let line_level = |bins, index, num_lines| loudest_bin(bins, index, num_lines).level;
-    assert_eq!(0.9, line_level(&bins, 0, 2));
-    assert_eq!(0.3, line_level(&bins, 1, 2));
-    // More lines than bins.
-    assert_eq!(0.1, line_level(&bins, 0, 8));
-    assert_eq!(0.2, line_level(&bins, 7, 8));
-    assert_eq!(0.0, line_level(&[], 0, 8));
+    let column_level = |bins, index, num_columns| loudest_bin(bins, index, num_columns).level;
+    assert_eq!(0.9, column_level(&bins, 0, 2));
+    assert_eq!(0.3, column_level(&bins, 1, 2));
+    // More columns than bins.
+    assert_eq!(0.1, column_level(&bins, 0, 8));
+    assert_eq!(0.2, column_level(&bins, 7, 8));
+    assert_eq!(0.0, column_level(&[], 0, 8));
+}
+
+fn bin(low: f32, mid: f32, high: f32) -> WaveformBin {
+    WaveformBin {
+        level: 1.0,
+        bands: Bands { low, mid, high },
+    }
 }
 
 #[test]
 fn colors_of_frequency_bands() {
-    let bands = |low, mid, high| Bands { low, mid, high };
-    assert_eq!(None, bands_color(Bands::default(), 1.0));
-    assert_eq!(
-        Some(Color32::from_rgb(255, 0, 0)),
-        bands_color(bands(0.1, 0.0, 0.0), 1.0)
+    let color = |bin| blended_color(&[bin], 0, 1.0);
+    assert_eq!(None, color(bin(0.0, 0.0, 0.0)));
+    // Independent of the absolute values.
+    assert_eq!(color(bin(0.1, 0.0, 0.0)), color(bin(0.5, 0.0, 0.0)));
+    let low = color(bin(0.5, 0.0, 0.0)).unwrap();
+    assert!(low.r() == 255 && low.g() < 64 && low.b() < 64, "{low:?}");
+    let high = color(bin(0.0, 0.0, 0.5)).unwrap();
+    assert!(
+        high.r() < 64 && high.g() < 128 && high.b() == 255,
+        "{high:?}"
     );
-    assert_eq!(
-        Some(Color32::from_rgb(0, 255, 0)),
-        bands_color(bands(0.0, 0.1, 0.0), 1.0)
+    let mixed = color(bin(0.5, 0.5, 0.0)).unwrap();
+    assert!(
+        mixed.r() > 200 && mixed.g() > 150 && mixed.b() < 120,
+        "{mixed:?}"
     );
-    assert_eq!(
-        Some(Color32::from_rgb(204, 102, 51)),
-        bands_color(bands(1.0, 0.5, 0.25), 0.8)
-    );
+    let darker = blended_color(&[bin(0.1, 0.0, 0.0)], 0, 0.5).unwrap();
+    assert_eq!(128, darker.r());
+}
+
+#[test]
+fn colors_of_adjacent_columns_are_blended() {
+    let mut columns = vec![bin(0.5, 0.0, 0.0); 20];
+    columns.extend([bin(0.0, 0.0, 0.5); 20]);
+    let color = |index| blended_color(&columns, index, 1.0).unwrap();
+    assert_eq!(color(0), color(1));
+    assert_eq!(color(38), color(39));
+    assert_ne!(color(0), color(39));
+    // Gradual transition from low to high.
+    for index in 0..39 {
+        let (left, right) = (color(index), color(index + 1));
+        assert!(left.r() >= right.r() && left.b() <= right.b());
+    }
+    assert!(color(19).r().abs_diff(color(20).r()) < 64);
+}
+
+#[test]
+fn mesh_of_waveform() {
+    let rect = Rect::from_min_size(Pos2::new(10.0, 0.0), Vec2::new(100.0, 40.0));
+    for bins in [vec![], vec![bin(0.5, 0.2, 0.1); 3]] {
+        let mesh = waveform_mesh(rect, &bins, 50.0, 1.0, Color32::GRAY);
+        assert!(mesh.is_valid());
+        assert_eq!(3 * 100, mesh.vertices.len());
+        assert_eq!(4 * 99, mesh.indices.len() / 3);
+        assert!(rect.contains_rect(mesh.calc_bounds()));
+    }
 }
 
 #[test]
