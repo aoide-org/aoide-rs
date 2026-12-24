@@ -6,34 +6,24 @@
 use std::time::Duration;
 
 use audio_viz::{
-    FilteredWaveformBin, ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig,
+    FilteredWaveformBin, SpectralColorConfig, WaveformFilter, WaveformFilterConfig,
     downsample_bins, normalize_bins,
 };
 use rodio::Source;
 
 /// The maximum horizontal resolution of a waveform.
-const MAX_BINS: usize = 2000;
+const MAX_BINS: usize = 2048;
 
 /// How often to check if the analysis has been aborted.
 const FRAMES_PER_BLOCK: usize = 1024;
-
-/// The same frequency bands as the colored waveform preview (RGB) of Rekordbox.
-///
-/// These parameters are not documented officially. They have been determined
-/// by reverse engineering, see also:
-/// <https://github.com/chrisle/rbxport/blob/71f9ba908bc410dd978dc2e21b53565d0411800e/crates/rbl-analysis/docs/algorithms/rekordbox-waveforms.md>
-const FILTER_FREQS: ThreeBandFilterFreqConfig = ThreeBandFilterFreqConfig {
-    low_lp_hz: 200.0,
-    low_hp_hz: 200.0,
-    high_lp_hz: 2000.0,
-    high_hp_hz: 2000.0,
-};
 
 /// The loudness and frequencies of a track over time.
 #[derive(Debug, PartialEq)]
 pub struct Waveform {
     /// Equally spaced and normalized, i.e. the energy of the loudest bin is 1.
     pub bins: Vec<FilteredWaveformBin>,
+    /// Matches the filter that has been used for the analysis.
+    pub color_config: SpectralColorConfig,
     /// The duration of the decoded audio.
     pub duration: Duration,
 }
@@ -50,11 +40,12 @@ impl Waveform {
         mut source: impl Source,
         mut is_aborted: impl FnMut() -> bool,
     ) -> anyhow::Result<Option<Self>> {
-        let mut filter = WaveformFilter::new(WaveformFilterConfig {
+        let filter_config = WaveformFilterConfig {
             sample_rate_hz: source.sample_rate().get() as f32,
-            filter_freqs: FILTER_FREQS,
             ..Default::default()
-        })?;
+        };
+        let color_config = SpectralColorConfig::for_filter(&filter_config)?;
+        let mut filter = WaveformFilter::new(filter_config)?;
         let mut duration_secs = 0.0;
         let mut bins = Vec::new();
         let mut frame = Vec::new();
@@ -83,6 +74,7 @@ impl Waveform {
         normalize_bins(&mut bins);
         Ok(Some(Self {
             bins,
+            color_config,
             duration: Duration::from_secs_f64(duration_secs),
         }))
     }

@@ -82,7 +82,7 @@ features = [
 
 # Waveform analysis
 [dependencies.audio-viz]
-version = "0.10.0"
+version = "0.11.0"
 
 # Spotify integration
 [dependencies.data-encoding]

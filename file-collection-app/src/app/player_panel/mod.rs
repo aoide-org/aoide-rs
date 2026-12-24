@@ -11,10 +11,7 @@ use egui::{
 };
 
 use aoide::TrackUid;
-use audio_viz::{
-    FilteredWaveformBin, FilteredWaveformVal, SpectralColorConfig, blended_spectral_colors,
-    loudest_bins,
-};
+use audio_viz::{FilteredWaveformBin, SpectralColorConfig, blended_spectral_colors, loudest_bins};
 
 use crate::{
     library::ui::TrackListItem,
@@ -36,6 +33,15 @@ const TRACK_LABEL_MAX_WIDTH: f32 = 300.0;
 
 /// The horizontal distance between the columns of the waveform.
 const WAVEFORM_COLUMN_DISTANCE: f32 = 1.0;
+
+/// The number of adjacent columns on each side for blending colors.
+///
+/// Chosen by taste for smooth transitions. Replaces the radius calculated by
+/// [`SpectralColorConfig::for_filter()`], which is only suitable for displaying
+/// one column per bin. Here each column usually covers many bins, because the
+/// whole track is displayed. [`SpectralColorConfig::blend_radius_for()`] would
+/// then disable blending for all but very short tracks.
+const WAVEFORM_BLEND_RADIUS: usize = 12;
 
 /// The opacity at the upper edge, relative to the baseline.
 const WAVEFORM_EDGE_OPACITY: f32 = 0.45;
@@ -404,7 +410,11 @@ fn render_waveform(
             rect,
             &waveform.bins,
             position_x,
-            brightness,
+            &SpectralColorConfig {
+                blend_radius: WAVEFORM_BLEND_RADIUS,
+                brightness,
+                ..waveform.color_config.clone()
+            },
             remaining_color,
         ));
     } else {
@@ -447,17 +457,17 @@ fn waveform_mesh(
     rect: Rect,
     bins: &[FilteredWaveformBin],
     position_x: f32,
-    brightness: f32,
+    color_config: &SpectralColorConfig,
     silence_color: Color32,
 ) -> Mesh {
     let num_columns = (rect.width() / WAVEFORM_COLUMN_DISTANCE) as usize;
     let columns = loudest_bins(bins, num_columns);
     let colors = blended_spectral_colors(
-        &columns.iter().map(color_val).collect::<Vec<_>>(),
-        &SpectralColorConfig {
-            brightness,
-            ..Default::default()
-        },
+        &columns
+            .iter()
+            .map(FilteredWaveformBin::energy)
+            .collect::<Vec<_>>(),
+        color_config,
     );
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(2 * num_columns);
@@ -482,17 +492,6 @@ fn waveform_mesh(
         }
     }
     mesh
-}
-
-/// Determines the color of a bin.
-///
-/// The peaks of the bands are mixed, because their energy is dominated by the
-/// bass. Louder bins contribute more when blending the colors of adjacent bins.
-#[must_use]
-const fn color_val(bin: &FilteredWaveformBin) -> FilteredWaveformVal {
-    let mut val = bin.peak();
-    val.all = bin.all.energy;
-    val
 }
 
 /// All components are in the range `0..=1`.

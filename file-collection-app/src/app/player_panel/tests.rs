@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use audio_viz::WaveformBin;
+use audio_viz::{WaveformBin, WaveformFilterConfig};
 use egui::{Panel, Pos2, RawInput};
 
 use crate::{
@@ -17,12 +17,19 @@ const TRACK_ID: TrackId = 1;
 const DURATION: Duration = Duration::from_secs(100);
 
 fn bin(energy: f32, low: f32, mid: f32, high: f32) -> FilteredWaveformBin {
-    let bin = |peak| WaveformBin { peak, energy };
+    let bin = |energy| WaveformBin { peak: 1.0, energy };
     FilteredWaveformBin {
-        all: bin(1.0),
+        all: bin(energy),
         low: bin(low),
         mid: bin(mid),
         high: bin(high),
+    }
+}
+
+fn color_config(brightness: f32) -> SpectralColorConfig {
+    SpectralColorConfig {
+        brightness,
+        ..SpectralColorConfig::for_filter(&WaveformFilterConfig::default()).unwrap()
     }
 }
 
@@ -42,6 +49,7 @@ fn playback(num_tracks: usize) -> Playback {
                 bins: [0.0, 0.5, 1.0]
                     .map(|energy| bin(energy, 0.0, 0.0, 0.0))
                     .to_vec(),
+                color_config: color_config(1.0),
                 duration: DURATION,
             }),
             artwork_texture: None,
@@ -117,7 +125,7 @@ fn waveform_positions() {
 fn mesh_of_waveform() {
     let rect = Rect::from_min_size(Pos2::new(10.0, 0.0), Vec2::new(100.0, 40.0));
     for bins in [vec![], vec![bin(1.0, 0.5, 0.2, 0.1); 3]] {
-        let mesh = waveform_mesh(rect, &bins, 50.0, 1.0, Color32::GRAY);
+        let mesh = waveform_mesh(rect, &bins, 50.0, &color_config(1.0), Color32::GRAY);
         assert!(mesh.is_valid());
         assert_eq!(2 * 100, mesh.vertices.len());
         assert_eq!(2 * 99, mesh.indices.len() / 3);
@@ -135,7 +143,15 @@ fn colors_of_waveform() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 40.0));
     // The color at the bottom of the first column
     let color = |bin, position_x, brightness| {
-        waveform_mesh(rect, &[bin], position_x, brightness, Color32::GRAY).vertices[1].color
+        waveform_mesh(
+            rect,
+            &[bin],
+            position_x,
+            &color_config(brightness),
+            Color32::GRAY,
+        )
+        .vertices[1]
+            .color
     };
     let low = color(bin(1.0, 0.5, 0.0, 0.0), 0.0, 1.0);
     assert!(low.r() == 255 && low.g() < 64 && low.b() < 64, "{low:?}");
