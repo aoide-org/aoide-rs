@@ -43,6 +43,7 @@ fn playback(num_tracks: usize) -> Playback {
             .collect(),
         loaded: Some(LoadedTrack {
             id: TRACK_ID,
+            load_state: LoadState::Loaded,
             is_playing: true,
             duration: Some(DURATION),
             waveform: Some(Waveform {
@@ -260,4 +261,49 @@ fn tracks_are_queued_in_the_order_of_selection() {
         .map(|track| track.label)
         .collect::<Vec<_>>();
     assert_eq!(vec!["third", "first"], labels);
+}
+
+#[test]
+fn playing_after_loading_failed_loads_the_file_again() {
+    let ctx = Context::default();
+    let (msg_tx, _msg_rx) = message_channel(&ctx);
+    let failed = |track_id| Event {
+        track_id,
+        kind: EventKind::Failed("error".to_owned()),
+    };
+    let mut playback = playback(1);
+    playback.load(&msg_tx, 0);
+    let failed_id = playback.loaded.as_ref().unwrap().id;
+    playback.on_event(&ctx, &msg_tx, failed(failed_id));
+    assert!(!playback.is_playing());
+
+    assert!(playback.toggle_playing(&msg_tx));
+    assert!(playback.is_playing());
+    assert_eq!(None, playback.last_error);
+    let retried_id = playback.loaded.as_ref().unwrap().id;
+    assert_ne!(failed_id, retried_id);
+
+    // The failure is reported again.
+    playback.on_event(&ctx, &msg_tx, failed(retried_id));
+    assert!(!playback.is_playing());
+    assert!(playback.last_error.is_some());
+}
+
+#[test]
+fn playing_after_playback_failed_continues_with_the_loaded_file() {
+    let ctx = Context::default();
+    let (msg_tx, _msg_rx) = message_channel(&ctx);
+    let mut playback = playback(1);
+    playback.on_event(
+        &ctx,
+        &msg_tx,
+        Event {
+            track_id: TRACK_ID,
+            kind: EventKind::Failed("error".to_owned()),
+        },
+    );
+    assert_eq!(
+        LoadState::Loaded,
+        playback.loaded.as_ref().unwrap().load_state
+    );
 }

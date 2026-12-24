@@ -368,3 +368,28 @@ fn multi_track_edit_sets_the_title() {
     edit.apply(&mut edited);
     assert_eq!(Some("New title"), edited.track_title());
 }
+
+#[test]
+fn custom_tags_that_are_not_displayed_are_preserved() {
+    let mut track = new_track();
+    CustomTagsDelta::plain(["/r/techno"], []).apply(&mut track);
+    let mut draft = TrackEditDraft::from_track(&track);
+    assert_eq!("#warmup venue#club-x", draft.custom_tags);
+
+    let plain_labels = |track: &Track| {
+        track
+            .tags
+            .plain
+            .iter()
+            .filter_map(|tag| tag.label.as_ref().map(|label| label.as_str().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    draft.custom_tags = "#peaktime".to_owned();
+    let edited = draft.to_track(&track).unwrap();
+    assert_eq!(vec!["/r/techno", "peaktime"], plain_labels(&edited));
+    assert_eq!("#peaktime", TrackEditDraft::from_track(&edited).custom_tags);
+
+    draft.custom_tags.clear();
+    let edited = draft.to_track(&track).unwrap();
+    assert_eq!(vec!["/r/techno"], plain_labels(&edited));
+}

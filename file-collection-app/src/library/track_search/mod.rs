@@ -213,7 +213,7 @@ enum BpmFilter {
 }
 
 pub(super) fn parse_filter_from_input(input: &str) -> Option<Filter> {
-    debug_assert_eq!(input, input.trim());
+    let input = input.trim();
     if input.is_empty() {
         return None;
     }

@@ -16,7 +16,11 @@ pub use aoide::backend_embedded::batch::export_unsynchronized_tracks::{
     Completion, Outcome, Progress,
 };
 
-use super::{Event, EventEmitter, Library, batch_task::BatchTaskKind, track_edit::export_params};
+use super::{
+    Event, EventEmitter, Library,
+    batch_task::{BatchTaskId, BatchTaskKind},
+    track_edit::export_params,
+};
 
 impl Library {
     /// Spawn a task for writing the metadata of all unsynchronized tracks into their files.
@@ -27,7 +31,7 @@ impl Library {
         &mut self,
         rt: &tokio::runtime::Handle,
         event_emitter: &E,
-    ) -> (ActionEffect, anyhow::Result<()>)
+    ) -> (ActionEffect, anyhow::Result<BatchTaskId>)
     where
         E: EventEmitter + Clone + 'static,
     {
@@ -39,16 +43,16 @@ impl Library {
         self.spawn_batch_task(
             rt,
             BatchTaskKind::ExportUnsynchronizedTracks,
-            |env, abort_flag| async move {
-                let report_progress_fn = {
-                    let event_emitter = event_emitter.clone();
-                    move |progress| {
-                        drop(
-                            event_emitter
-                                .emit_event(Event::ExportUnsynchronizedTracksProgress(progress)),
-                        );
-                    }
-                };
+            |task_id, env, abort_flag| async move {
+                let report_progress_fn =
+                    {
+                        let event_emitter = event_emitter.clone();
+                        move |progress| {
+                            drop(event_emitter.emit_event(
+                                Event::ExportUnsynchronizedTracksProgress { task_id, progress },
+                            ));
+                        }
+                    };
                 let result = export_unsynchronized_tracks(
                     env.db_gatekeeper(),
                     collection_uid,
@@ -59,8 +63,10 @@ impl Library {
                 .await
                 .map_err(Into::into);
                 drop(
-                    event_emitter
-                        .emit_event(Event::ExportUnsynchronizedTracksFinished(Box::new(result))),
+                    event_emitter.emit_event(Event::ExportUnsynchronizedTracksFinished {
+                        task_id,
+                        result: Box::new(result),
+                    }),
                 );
             },
         )
@@ -102,8 +108,11 @@ impl Library {
         self.abort_batch_task(BatchTaskKind::ExportUnsynchronizedTracks)
     }
 
-    pub(crate) fn export_unsynchronized_tracks_finished(&mut self) -> ActionEffect {
-        self.batch_task_finished(BatchTaskKind::ExportUnsynchronizedTracks)
+    pub(crate) fn export_unsynchronized_tracks_finished(
+        &mut self,
+        task_id: BatchTaskId,
+    ) -> ActionEffect {
+        self.batch_task_finished(task_id)
     }
 }
 

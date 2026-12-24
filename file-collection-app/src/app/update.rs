@@ -14,7 +14,9 @@ use egui::Context;
 use crate::{
     app::TrackSearchFetchedItems,
     fs::choose_directory_path,
-    library::{self, Library, collection, track_edit, track_search, ui::TrackListItem},
+    library::{
+        self, BatchTaskId, Library, collection, track_edit, track_search, ui::TrackListItem,
+    },
 };
 
 use super::{
@@ -90,9 +92,14 @@ impl UpdateContext<'_> {
                     write_file: false,
                 });
                 if !matches!(effect, ActionEffect::Unchanged) {
-                    self.mdl.write_files_after_saving_draft = true;
+                    self.mdl.write_files_after_track_writes = true;
                 }
                 effect
+            }
+            PendingEditsAction::Save { draft: None } if self.mdl.active_track_writes > 0 => {
+                // Otherwise the pending edits would not be written into the files.
+                self.mdl.write_files_after_track_writes = true;
+                ActionEffect::Changed
             }
             PendingEditsAction::Save { draft: None } => self
                 .on_library_export_unsynchronized_tracks_action(
@@ -214,7 +221,7 @@ impl UpdateContext<'_> {
                 playback.play_tracks(msg_tx, track_list, &track_uids);
                 true
             }
-            PlayerAction::TogglePlaying => playback.toggle_playing(),
+            PlayerAction::TogglePlaying => playback.toggle_playing(msg_tx),
             PlayerAction::Seek(position) => playback.seek(position),
             PlayerAction::Previous => playback.skip_to_previous(msg_tx),
             PlayerAction::Next => playback.skip_to_next(msg_tx),
@@ -576,10 +583,11 @@ impl UpdateContext<'_> {
         let Model { library, mode, .. } = mdl;
         let (mut effect, result) = library.revert_unsynchronized_tracks(rt, *msg_tx);
         match result {
-            Ok(()) => {
+            Ok(task_id) => {
                 // Also discards the track editor including its draft.
                 log::debug!("Switching to revert unsynchronized tracks progress view");
                 *mode = Some(ModelMode::RevertUnsynchronizedTracks {
+                    task_id,
                     last_progress: None,
                     final_outcome: None,
                 });
@@ -625,9 +633,10 @@ impl UpdateContext<'_> {
             ExportUnsynchronizedTracksAction::SpawnTask => {
                 let (mut effect, result) = library.export_unsynchronized_tracks(rt, *msg_tx);
                 match result {
-                    Ok(()) => {
+                    Ok(task_id) => {
                         log::debug!("Switching to export unsynchronized tracks progress view");
                         *mode = Some(ModelMode::ExportUnsynchronizedTracks {
+                            task_id,
                             last_progress: None,
                             final_outcome: None,
                         });
@@ -707,8 +716,9 @@ impl UpdateContext<'_> {
                     write_files,
                 );
                 match result {
-                    Ok(()) => {
+                    Ok(task_id) => {
                         track_selection.state = TrackSelectionState::Updating {
+                            task_id,
                             last_progress: None,
                             write_files,
                         };
@@ -746,7 +756,11 @@ impl UpdateContext<'_> {
                 entity_uid,
                 edit: track_edit,
             } => {
-                *track_list_edit_error = None;
+                if *active_track_writes == 0 {
+                    // Edits of multiple tracks are applied one by one and must
+                    // not hide the errors of each other.
+                    *track_list_edit_error = None;
+                }
                 let effect = library.apply_track_edit(rt, *msg_tx, entity_uid, *track_edit);
                 if !matches!(effect, ActionEffect::Unchanged) {
                     *active_track_writes += 1;
@@ -830,9 +844,9 @@ impl UpdateContext<'_> {
         let is_modified_track_count_outdated = match &event {
             library::Event::Collection(library::collection::Event::StateChanged)
             | library::Event::MusicDirSyncFinished(_)
-            | library::Event::ExportUnsynchronizedTracksFinished(_)
-            | library::Event::RevertUnsynchronizedTracksFinished(_)
-            | library::Event::UpdateTracksFinished(_) => true,
+            | library::Event::ExportUnsynchronizedTracksFinished { .. }
+            | library::Event::RevertUnsynchronizedTracksFinished { .. }
+            | library::Event::UpdateTracksFinished { .. } => true,
             library::Event::TrackEdit(event) => matches!(
                 **event,
                 track_edit::Event::Saved { .. } | track_edit::Event::Applied { .. }
@@ -872,7 +886,7 @@ impl UpdateContext<'_> {
             mode,
             modified_track_count,
             active_track_writes,
-            write_files_after_saving_draft,
+            write_files_after_track_writes,
             tag_cloud,
             ..
         } = mdl;
@@ -908,11 +922,11 @@ impl UpdateContext<'_> {
                 on_library_track_edit_event(ctx, library, mode, *event);
                 if let Some(write_finished) = write_finished {
                     *active_track_writes = active_track_writes.saturating_sub(1);
-                    // Edits that are unrelated to the draft must not affect the pending decision.
-                    if !matches!(write_finished, TrackWriteFinished::Applied)
-                        && std::mem::take(write_files_after_saving_draft)
-                        && matches!(write_finished, TrackWriteFinished::Saved)
-                    {
+                    if matches!(write_finished, TrackWriteFinished::Failed) {
+                        // Don't hide the error by leaving the track search.
+                        *write_files_after_track_writes = false;
+                    }
+                    if *active_track_writes == 0 && std::mem::take(write_files_after_track_writes) {
                         msg_tx.send_action(ExportUnsynchronizedTracksAction::SpawnTask);
                     }
                 }
@@ -939,23 +953,23 @@ impl UpdateContext<'_> {
             library::Event::MusicDirSyncFinished(finished_state) => {
                 on_library_music_dir_sync_finished(library, mode, *finished_state);
             }
-            library::Event::ExportUnsynchronizedTracksProgress(progress) => {
-                on_library_export_unsynchronized_tracks_progress(mode, progress);
+            library::Event::ExportUnsynchronizedTracksProgress { task_id, progress } => {
+                on_library_export_unsynchronized_tracks_progress(mode, task_id, progress);
             }
-            library::Event::ExportUnsynchronizedTracksFinished(result) => {
-                on_library_export_unsynchronized_tracks_finished(library, mode, *result);
+            library::Event::ExportUnsynchronizedTracksFinished { task_id, result } => {
+                on_library_export_unsynchronized_tracks_finished(library, mode, task_id, *result);
             }
-            library::Event::RevertUnsynchronizedTracksProgress(progress) => {
-                on_library_revert_unsynchronized_tracks_progress(mode, progress);
+            library::Event::RevertUnsynchronizedTracksProgress { task_id, progress } => {
+                on_library_revert_unsynchronized_tracks_progress(mode, task_id, progress);
             }
-            library::Event::RevertUnsynchronizedTracksFinished(result) => {
-                on_library_revert_unsynchronized_tracks_finished(library, mode, *result);
+            library::Event::RevertUnsynchronizedTracksFinished { task_id, result } => {
+                on_library_revert_unsynchronized_tracks_finished(library, mode, task_id, *result);
             }
-            library::Event::UpdateTracksProgress(progress) => {
-                on_library_update_tracks_progress(mode, progress);
+            library::Event::UpdateTracksProgress { task_id, progress } => {
+                on_library_update_tracks_progress(mode, task_id, progress);
             }
-            library::Event::UpdateTracksFinished(result) => {
-                on_library_update_tracks_finished(ctx, library, mode, *result);
+            library::Event::UpdateTracksFinished { task_id, result } => {
+                on_library_update_tracks_finished(ctx, library, mode, task_id, *result);
             }
             library::Event::MusicDirListResult {
                 collection_uid,
@@ -970,16 +984,23 @@ impl UpdateContext<'_> {
 
 fn on_library_update_tracks_progress(
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     progress: library::update_tracks::Progress,
 ) {
     if let Some(ModelMode::TrackSearch(TrackSearchMode {
         edit:
             Some(TrackSearchEdit::Multiple(TrackSelection {
-                state: TrackSelectionState::Updating { last_progress, .. },
+                state:
+                    TrackSelectionState::Updating {
+                        task_id: pending_task_id,
+                        last_progress,
+                        ..
+                    },
                 ..
             })),
         ..
     })) = mode
+        && *pending_task_id == task_id
     {
         *last_progress = Some(progress);
     } else {
@@ -1017,26 +1038,31 @@ fn on_library_music_dir_sync_finished(
     }
 }
 
-/// A single track edit has been written into the database.
+/// Writing a single track edit into the database has finished.
 #[derive(Debug, Clone, Copy)]
 enum TrackWriteFinished {
-    Applied,
-    Saved,
-    SavingFailed,
+    Succeeded,
+    /// Failed or rejected.
+    Failed,
 }
 
 impl TrackWriteFinished {
     #[must_use]
-    const fn from_event(event: &track_edit::Event) -> Option<Self> {
-        match event {
-            track_edit::Event::Loaded { .. } => None,
-            track_edit::Event::Applied { .. } => Some(Self::Applied),
-            track_edit::Event::Saved {
-                result: Ok(track_edit::Outcome::Updated { .. }),
-                ..
-            } => Some(Self::Saved),
-            track_edit::Event::Saved { .. } => Some(Self::SavingFailed),
-        }
+    fn from_event(event: &track_edit::Event) -> Option<Self> {
+        let succeeded = match event {
+            track_edit::Event::Loaded { .. } => return None,
+            track_edit::Event::Applied { result, .. } => result
+                .as_ref()
+                .is_ok_and(|outcome| outcome.skipped.is_empty() && outcome.failed.is_empty()),
+            track_edit::Event::Saved { result, .. } => {
+                matches!(result, Ok(track_edit::Outcome::Updated { .. }))
+            }
+        };
+        Some(if succeeded {
+            Self::Succeeded
+        } else {
+            Self::Failed
+        })
     }
 }
 
@@ -1331,9 +1357,10 @@ fn on_library_update_tracks_finished(
     ctx: &Context,
     library: &mut Library,
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     result: anyhow::Result<library::update_tracks::Outcome>,
 ) {
-    let _ = library.update_tracks_finished();
+    let _ = library.update_tracks_finished(task_id);
     let (track_list, track_selection) = match mode {
         Some(ModelMode::TrackSearch(TrackSearchMode {
             track_list, edit, ..
@@ -1370,7 +1397,11 @@ fn on_library_update_tracks_finished(
         }
     };
     if let Some(track_selection) = track_selection
-        && track_selection.is_updating()
+        && matches!(
+            track_selection.state,
+            TrackSelectionState::Updating { task_id: pending_task_id, .. }
+                if pending_task_id == task_id
+        )
     {
         track_selection.state = TrackSelectionState::Ready {
             last_outcome: Some(outcome),
@@ -1399,14 +1430,17 @@ fn on_library_music_dir_sync_progress(
     }
 }
 
-const fn on_library_revert_unsynchronized_tracks_progress(
+fn on_library_revert_unsynchronized_tracks_progress(
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     progress: library::revert_unsynchronized_tracks::Progress,
 ) {
     if let Some(ModelMode::RevertUnsynchronizedTracks {
+        task_id: pending_task_id,
         last_progress,
         final_outcome: None,
     }) = mode
+        && *pending_task_id == task_id
     {
         *last_progress = Some(progress);
     }
@@ -1414,12 +1448,15 @@ const fn on_library_revert_unsynchronized_tracks_progress(
 
 fn on_library_export_unsynchronized_tracks_progress(
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     progress: library::export_unsynchronized_tracks::Progress,
 ) {
     if let Some(ModelMode::ExportUnsynchronizedTracks {
+        task_id: pending_task_id,
         last_progress,
         final_outcome,
     }) = mode
+        && *pending_task_id == task_id
     {
         debug_assert!(final_outcome.is_none());
         *last_progress = Some(progress);
@@ -1431,9 +1468,10 @@ fn on_library_export_unsynchronized_tracks_progress(
 fn on_library_revert_unsynchronized_tracks_finished(
     library: &mut Library,
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     result: anyhow::Result<library::revert_unsynchronized_tracks::Outcome>,
 ) {
-    let _ = library.revert_unsynchronized_tracks_finished();
+    let _ = library.revert_unsynchronized_tracks_finished(task_id);
     let outcome = match result {
         Ok(outcome) => {
             log::info!(
@@ -1450,7 +1488,13 @@ fn on_library_revert_unsynchronized_tracks_finished(
             Err(format!("{err:#}"))
         }
     };
-    if let Some(ModelMode::RevertUnsynchronizedTracks { final_outcome, .. }) = mode {
+    if let Some(ModelMode::RevertUnsynchronizedTracks {
+        task_id: pending_task_id,
+        final_outcome,
+        ..
+    }) = mode
+        && *pending_task_id == task_id
+    {
         *final_outcome = Some(outcome);
     } else {
         log::debug!("Discarding unexpected revert unsynchronized tracks outcome: {mode:?}");
@@ -1460,9 +1504,10 @@ fn on_library_revert_unsynchronized_tracks_finished(
 fn on_library_export_unsynchronized_tracks_finished(
     library: &mut Library,
     mode: &mut Option<ModelMode>,
+    task_id: BatchTaskId,
     result: anyhow::Result<library::export_unsynchronized_tracks::Outcome>,
 ) {
-    let _ = library.export_unsynchronized_tracks_finished();
+    let _ = library.export_unsynchronized_tracks_finished(task_id);
     let outcome = match result {
         Ok(outcome) => {
             log::info!(
@@ -1480,7 +1525,13 @@ fn on_library_export_unsynchronized_tracks_finished(
             Err(format!("{err:#}"))
         }
     };
-    if let Some(ModelMode::ExportUnsynchronizedTracks { final_outcome, .. }) = mode {
+    if let Some(ModelMode::ExportUnsynchronizedTracks {
+        task_id: pending_task_id,
+        final_outcome,
+        ..
+    }) = mode
+        && *pending_task_id == task_id
+    {
         debug_assert!(final_outcome.is_none());
         *final_outcome = Some(outcome);
     } else {
@@ -1636,7 +1687,9 @@ fn on_library_track_edit_applied(
         ..
     })) = mode
     {
-        *track_list_edit_error = error.map(|error| format!("Failed to edit track: {error}"));
+        if let Some(error) = error {
+            *track_list_edit_error = Some(format!("Failed to edit track: {error}"));
+        }
         for entity in updated {
             if let Some(track_list) = track_list.as_deref_mut() {
                 replace_track_list_item(ctx, track_list, &entity);

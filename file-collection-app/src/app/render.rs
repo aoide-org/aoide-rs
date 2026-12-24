@@ -90,7 +90,7 @@ impl RenderContext<'_> {
         handle_font_size_shortcuts(ui, msg_tx);
 
         Panel::top("menu-bar").show(ui, |ui| {
-            render_menu_bar(ui, msg_tx, mdl, &library);
+            render_menu_bar(ui, msg_tx, mdl, &library, pending_edits);
         });
 
         Panel::top("top-panel").show(ui, |ui| {
@@ -232,21 +232,38 @@ fn render_playlist_panel(
         });
 }
 
+/// Explains why an action is disabled.
+#[must_use]
+const fn unsaved_changes_hint(has_unsaved_changes: bool) -> &'static str {
+    if has_unsaved_changes {
+        "Save or revert the unsaved changes first."
+    } else {
+        "Currently not available."
+    }
+}
+
 /// Menus for the infrequent actions that affect the whole collection.
 fn render_menu_bar(
     ui: &mut Ui,
     msg_tx: &MessageSender,
     mdl: &Model,
     library: &crate::library::CurrentState<'_>,
+    pending_edits: &PendingEdits,
 ) {
     let is_selecting = matches!(mdl.music_dir_selection, Some(MusicDirSelection::Selecting));
+    // Leaving the track search discards the draft of the track editor.
+    let could_leave_track_search = !is_selecting && !pending_edits.is_draft_modified();
+    let is_playlist_draft_modified = pending_edits.is_playlist_draft_modified();
+    // Switching the collection also discards the draft of the playlist.
+    let could_switch_collection = could_leave_track_search && !is_playlist_draft_modified;
     MenuBar::new().ui(ui, |ui| {
         ui.menu_button("Collection", |ui| {
             if ui
                 .add_enabled(
-                    !is_selecting && library.could_synchronize_music_dir_task(),
+                    could_leave_track_search && library.could_synchronize_music_dir_task(),
                     Button::new("Synchronize music directory"),
                 )
+                .on_disabled_hover_text(unsaved_changes_hint(pending_edits.is_draft_modified()))
                 .on_hover_text(
                     "Rescan the music directory for added/modified/deleted files and update the collection.",
                 )
@@ -255,7 +272,13 @@ fn render_menu_bar(
                 msg_tx.send_action(MediaTrackerSyncAction::SpawnTask);
             }
             if ui
-                .add_enabled(!is_selecting, Button::new("Select music directory…"))
+                .add_enabled(
+                    could_switch_collection,
+                    Button::new("Select music directory…"),
+                )
+                .on_disabled_hover_text(unsaved_changes_hint(
+                    pending_edits.is_draft_modified() || is_playlist_draft_modified,
+                ))
                 .on_hover_text("Switch collections or create a new one.")
                 .clicked()
             {
@@ -264,9 +287,12 @@ fn render_menu_bar(
             ui.separator();
             if ui
                 .add_enabled(
-                    !is_selecting && library.could_reset_music_dir(),
+                    could_switch_collection && library.could_reset_music_dir(),
                     Button::new("Reset music directory"),
                 )
+                .on_disabled_hover_text(unsaved_changes_hint(
+                    pending_edits.is_draft_modified() || is_playlist_draft_modified,
+                ))
                 .on_hover_text("Disconnect from the corresponding collection.")
                 .clicked()
             {
@@ -277,9 +303,15 @@ fn render_menu_bar(
             let is_playlists_open = mdl.playlist_editor.is_some();
             if ui
                 .add_enabled(
-                    is_playlists_open || (!is_selecting && library.collection.is_ready()),
+                    if is_playlists_open {
+                        // Closing discards the draft of the playlist.
+                        !is_playlist_draft_modified
+                    } else {
+                        !is_selecting && library.collection.is_ready()
+                    },
                     Button::selectable(is_playlists_open, "Playlists"),
                 )
+                .on_disabled_hover_text(unsaved_changes_hint(is_playlist_draft_modified))
                 .on_hover_text("Show or hide the playlists of the collection.")
                 .clicked()
             {
@@ -292,9 +324,10 @@ fn render_menu_bar(
             }
             if ui
                 .add_enabled(
-                    !is_selecting && library.could_view_music_dir_list(),
+                    could_leave_track_search && library.could_view_music_dir_list(),
                     Button::new("Music directory list"),
                 )
+                .on_disabled_hover_text(unsaved_changes_hint(pending_edits.is_draft_modified()))
                 .on_hover_text("List all folders of the music directory with their track count.")
                 .clicked()
             {
@@ -356,7 +389,13 @@ fn render_top_panel(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let is_selecting =
                 matches!(mdl.music_dir_selection, Some(MusicDirSelection::Selecting));
-            render_pending_edits(ui, msg_tx, pending_edits, is_selecting);
+            render_pending_edits(
+                ui,
+                msg_tx,
+                pending_edits,
+                is_selecting,
+                &mut ui_data.track_list_table,
+            );
             let search_enabled = matches!(mdl.mode, Some(ModelMode::TrackSearch { .. }))
                 && library.could_search_tracks();
             let search_input = TextEdit::singleline(&mut ui_data.track_search_input)
@@ -383,6 +422,7 @@ fn render_pending_edits(
     msg_tx: &MessageSender,
     pending_edits: &PendingEdits,
     is_selecting: bool,
+    track_list_table: &mut track_list::TrackListTableState,
 ) {
     if pending_edits.is_writing {
         ui.label("Writing files…");
@@ -424,6 +464,9 @@ fn render_pending_edits(
                 .on_disabled_hover_text("Fix the invalid values in the track editor first.");
         }
         if save_button.clicked() {
+            // The edited table cell is rendered later and would only notice
+            // that it lost the focus after the track list has been closed.
+            track_list_table.finish_cell_edit(msg_tx);
             msg_tx.send_action(pending_edits.save_action());
         }
         ui.colored_label(ui.visuals().warn_fg_color, "●")
@@ -495,6 +538,7 @@ fn render_central_panel(
                 });
         }
         ModelMode::ExportUnsynchronizedTracks {
+            task_id: _,
             last_progress,
             final_outcome,
         } => {
@@ -509,6 +553,7 @@ fn render_central_panel(
                 });
         }
         ModelMode::RevertUnsynchronizedTracks {
+            task_id: _,
             last_progress,
             final_outcome,
         } => {

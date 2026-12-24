@@ -22,7 +22,7 @@ use tokio::task::AbortHandle;
 use crate::NoReceiverForEvent;
 
 mod batch_task;
-pub use batch_task::BatchTaskKind;
+pub use batch_task::{BatchTaskId, BatchTaskKind};
 
 pub mod collection;
 pub mod export_unsynchronized_tracks;
@@ -44,10 +44,22 @@ pub enum Event {
         Option<aoide::backend_embedded::batch::synchronize_collection_vfs::Progress>,
     ),
     MusicDirSyncFinished(Box<aoide::desktop_app::collection::SynchronizingVfsFinishedState>),
-    ExportUnsynchronizedTracksProgress(export_unsynchronized_tracks::Progress),
-    ExportUnsynchronizedTracksFinished(Box<anyhow::Result<export_unsynchronized_tracks::Outcome>>),
-    RevertUnsynchronizedTracksProgress(revert_unsynchronized_tracks::Progress),
-    RevertUnsynchronizedTracksFinished(Box<anyhow::Result<revert_unsynchronized_tracks::Outcome>>),
+    ExportUnsynchronizedTracksProgress {
+        task_id: BatchTaskId,
+        progress: export_unsynchronized_tracks::Progress,
+    },
+    ExportUnsynchronizedTracksFinished {
+        task_id: BatchTaskId,
+        result: Box<anyhow::Result<export_unsynchronized_tracks::Outcome>>,
+    },
+    RevertUnsynchronizedTracksProgress {
+        task_id: BatchTaskId,
+        progress: revert_unsynchronized_tracks::Progress,
+    },
+    RevertUnsynchronizedTracksFinished {
+        task_id: BatchTaskId,
+        result: Box<anyhow::Result<revert_unsynchronized_tracks::Outcome>>,
+    },
     UnsynchronizedTracksCounted {
         request_id: u64,
         result: anyhow::Result<usize>,
@@ -59,8 +71,14 @@ pub enum Event {
     },
     /// An operation on playlists has finished and the playlists have been reloaded.
     PlaylistTaskFinished(Box<playlist::Outcome>),
-    UpdateTracksProgress(update_tracks::Progress),
-    UpdateTracksFinished(Box<anyhow::Result<update_tracks::Outcome>>),
+    UpdateTracksProgress {
+        task_id: BatchTaskId,
+        progress: update_tracks::Progress,
+    },
+    UpdateTracksFinished {
+        task_id: BatchTaskId,
+        result: Box<anyhow::Result<update_tracks::Outcome>>,
+    },
     MusicDirListResult {
         collection_uid: CollectionUid,
         params: aoide::api::media::tracker::count_sources_in_directories::Params,
@@ -138,6 +156,7 @@ pub enum State {
         task: SynchronizingVfsTask,
     },
     BatchTask {
+        id: BatchTaskId,
         kind: BatchTaskKind,
         abort_flag: Arc<AtomicBool>,
     },
@@ -236,6 +255,7 @@ pub struct Library {
     env: Arc<Environment>,
     shared_state: SharedState,
     state: State,
+    last_batch_task_id: BatchTaskId,
 }
 
 impl Library {
@@ -245,6 +265,7 @@ impl Library {
             env: Arc::new(env),
             shared_state: SharedState::new(initial_settings),
             state: Default::default(),
+            last_batch_task_id: Default::default(),
         }
     }
 
@@ -264,6 +285,7 @@ impl Library {
             env: _,
             shared_state,
             state: library,
+            last_batch_task_id: _,
         } = self;
         let SharedState {
             settings,
@@ -289,6 +311,11 @@ impl Library {
     #[must_use]
     pub fn read_collection_state(&self) -> collection::StateRef<'_> {
         self.shared_state.collection.read()
+    }
+
+    #[must_use]
+    pub fn subscribe_collection_state_changed(&self) -> collection::StateSubscriber {
+        self.shared_state.collection.subscribe_changed()
     }
 
     #[must_use]
@@ -330,10 +357,12 @@ impl Library {
                 ActionEffect::Changed
             }
             State::BatchTask {
+                id: _,
                 kind: _,
                 abort_flag,
             } => {
-                // Abort pending task.
+                // Abort pending task. The task continues to run until noticing
+                // the flag and its subsequent events must be ignored.
                 abort_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 ActionEffect::Changed
             }

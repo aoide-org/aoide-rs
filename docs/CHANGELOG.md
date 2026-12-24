@@ -50,6 +50,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minor. A few Beatport and traditional key notations could not be parsed.
 - Web API: Searching tracks with `encodeGigtags` crashed the server in debug builds.
 - JSON schemas: Enums that are serialized as integers are no longer described as strings.
+- Custom tags with labels that are not valid as gig tags, e.g. with a leading slash, crashed debug
+  builds and were written into file tags without being able to read them again.
+- File collection app: Unsaved changes of tracks and playlists are not discarded unintentionally
+  anymore, neither from the menu nor when selecting another playlist or closing the application.
+- File collection app: Edits of table cells are not lost when saving all pending edits or when
+  scrolling the edited cell out of view.
+- File collection app: Errors when editing multiple tracks are not hidden by subsequent edits.
+- File collection app: Editing custom tags preserves tags that could not be displayed as gig tags.
+- File collection app: Fetching more search results after editing tracks neither skips nor repeats
+  tracks.
+- File collection app: Playing a track after loading its file has failed loads the file again.
+- File collection app: `search-tracks` and `create-spotify-playlist` fail instead of waiting forever
+  without a collection. `search-tracks` exits with a non-zero code on errors.
+- File collection app: `create-spotify-playlist` authorizes again if a scope is missing, ignores
+  idle browser connections, and could resume adding tracks to an incomplete playlist.
 
 ### Removed
 

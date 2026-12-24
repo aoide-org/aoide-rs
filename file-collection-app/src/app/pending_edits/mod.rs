@@ -6,6 +6,8 @@
 //! Track edits are pending until they have been written into the files:
 //!
 //! - The modified draft of the track editor has not been saved at all.
+//! - The modified title, notes, and lock of the selected playlist have not been
+//!   saved. They don't affect any files.
 //! - Modified tracks have been saved in the collection and survive a restart,
 //!   but their files have not been written yet.
 
@@ -19,6 +21,7 @@ use super::{
         ExportUnsynchronizedTracksAction, MessageSender, PendingEditsAction,
         RevertUnsynchronizedTracksAction,
     },
+    playlist_editor::PlaylistDraftEdit,
     render::{render_export_unsynchronized_tracks, render_revert_unsynchronized_tracks},
     track_editor,
 };
@@ -91,6 +94,8 @@ pub(super) enum DraftEdit {
 #[derive(Debug)]
 pub(super) struct PendingEdits {
     pub(super) draft: DraftEdit,
+    /// Saved separately from the edits of tracks.
+    pub(super) playlist_draft: PlaylistDraftEdit,
     /// Unknown if counting failed.
     pub(super) modified_track_count: Option<usize>,
     pub(super) is_counting: bool,
@@ -119,13 +124,17 @@ impl PendingEdits {
             .map_or(DraftEdit::Unmodified, |(track_editor, draft)| {
                 draft.pending_edit(track_editor)
             });
+        let playlist_draft = ui_data
+            .playlist_draft
+            .sync_pending_edit(mdl.playlist_editor.as_ref());
         let library = mdl.library.read_current_state();
         Self {
             draft,
+            playlist_draft,
             modified_track_count: mdl.modified_track_count.count,
             is_counting: mdl.modified_track_count.is_counting(),
             is_writing: mdl.active_track_writes > 0
-                || mdl.write_files_after_saving_draft
+                || mdl.write_files_after_track_writes
                 || library.could_abort_export_unsynchronized_tracks()
                 || library.could_abort_revert_unsynchronized_tracks()
                 || library.is_updating_tracks(),
@@ -138,10 +147,16 @@ impl PendingEdits {
         !matches!(self.draft, DraftEdit::Unmodified)
     }
 
+    #[must_use]
+    pub(super) const fn is_playlist_draft_modified(&self) -> bool {
+        !matches!(self.playlist_draft, PlaylistDraftEdit::Unmodified)
+    }
+
     /// Check if the application could be closed without losing anything.
     #[must_use]
     pub(super) const fn is_empty(&self) -> bool {
         !self.is_draft_modified()
+            && !self.is_playlist_draft_modified()
             && !self.is_counting
             && !self.is_writing
             && matches!(self.modified_track_count, Some(0))
@@ -158,6 +173,22 @@ impl PendingEdits {
             DraftEdit::Invalid => return false,
         };
         has_pending_edits && !self.is_writing && self.could_write_files
+    }
+
+    /// Check if all pending edits could be saved before closing.
+    ///
+    /// In contrast to [`Self::could_save()`] this includes the draft of the playlist.
+    #[must_use]
+    const fn could_save_before_closing(&self) -> bool {
+        match self.playlist_draft {
+            PlaylistDraftEdit::Unmodified => self.could_save(),
+            PlaylistDraftEdit::Savable(_) => {
+                let has_track_edits =
+                    self.is_draft_modified() || !matches!(self.modified_track_count, Some(0));
+                !self.is_writing && (self.could_save() || !has_track_edits)
+            }
+            PlaylistDraftEdit::NotSavable => false,
+        }
     }
 
     /// Check if there is something to revert and reverting is currently possible.
@@ -194,6 +225,7 @@ impl PendingEdits {
     #[must_use]
     const fn is_close_dialog_needed(&self) -> bool {
         self.is_draft_modified()
+            || self.is_playlist_draft_modified()
             || self.is_writing
             || !self.is_counting
             || !matches!(self.modified_track_count, None | Some(0))
@@ -347,6 +379,19 @@ fn render_close_dialog_status(ui: &mut Ui, pending_edits: &PendingEdits, mode: O
     if let Some(error) = track_editor_error(mode) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
+    match pending_edits.playlist_draft {
+        PlaylistDraftEdit::Unmodified => (),
+        PlaylistDraftEdit::Savable(_) => {
+            ui.label("The selected playlist has unsaved changes.");
+        }
+        PlaylistDraftEdit::NotSavable => {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The selected playlist has unsaved changes that currently cannot be saved. \
+                 Either the title is missing or the playlist is busy.",
+            );
+        }
+    }
     match pending_edits.modified_track_count {
         Some(0) => (),
         Some(1) => {
@@ -366,6 +411,7 @@ fn render_close_dialog_status(ui: &mut Ui, pending_edits: &PendingEdits, mode: O
         None => (),
     }
     if let Some(ModelMode::ExportUnsynchronizedTracks {
+        task_id: _,
         last_progress,
         final_outcome,
     }) = mode
@@ -380,6 +426,7 @@ fn render_close_dialog_status(ui: &mut Ui, pending_edits: &PendingEdits, mode: O
                 );
             });
     } else if let Some(ModelMode::RevertUnsynchronizedTracks {
+        task_id: _,
         last_progress,
         final_outcome,
     }) = mode
@@ -419,14 +466,22 @@ fn render_close_dialog_buttons(
 ) {
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(pending_edits.could_save(), Button::new("Save and close"))
+            .add_enabled(
+                pending_edits.could_save_before_closing(),
+                Button::new("Save and close"),
+            )
             .on_hover_text(
-                "Save the changes of the track editor and write all modified tracks into their \
+                "Save the changes of the track editor and the playlist and write all modified tracks into their \
                  files. The application stays open if files could not be written.",
             )
             .clicked()
         {
-            msg_tx.send_action(pending_edits.save_action());
+            if let PlaylistDraftEdit::Savable(action) = &pending_edits.playlist_draft {
+                msg_tx.send_action(action.clone());
+            }
+            if pending_edits.could_save() {
+                msg_tx.send_action(pending_edits.save_action());
+            }
         }
         if ui
             .add_enabled(
@@ -447,7 +502,7 @@ fn render_close_dialog_buttons(
                 Button::new("Close without writing"),
             )
             .on_hover_text(
-                "Discard the unsaved changes of the track editor. Modified tracks remain in the \
+                "Discard the unsaved changes of the track editor and the playlist. Modified tracks remain in the \
                  collection and stay marked as modified, their files could be written later.",
             )
             .clicked()

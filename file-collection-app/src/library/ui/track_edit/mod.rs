@@ -125,6 +125,9 @@ pub struct TrackEditDraft {
     /// `#RRGGBB` or a color index.
     pub color: String,
     /// Custom tags as gig tags, separated by whitespace.
+    ///
+    /// Tags that could not be represented as gig tags are missing. They are
+    /// preserved when modifying the custom tags.
     pub custom_tags: String,
 }
 
@@ -294,10 +297,12 @@ impl TrackEditDraft {
         if *custom_tags != unmodified.custom_tags {
             match decode_custom_tags(custom_tags) {
                 Ok(custom_tags) => {
+                    // Tags that are not displayed must not be discarded.
+                    retain_custom_tags(tags, |facet_id, tag| {
+                        !is_encodable_custom_tag(facet_id, tag)
+                    });
                     let Tags { plain, facets } = custom_tags;
-                    tags.plain = plain;
-                    tags.facets
-                        .retain(|faceted_tags| !is_custom_tag_facet(&faceted_tags.facet_id));
+                    tags.plain.extend(plain);
                     tags.facets.extend(facets);
                 }
                 Err(message) => {
@@ -400,6 +405,50 @@ fn replace_faceted_tags<'a>(
         facet_id: facet_id.clone(),
         tags: new_tags,
     });
+}
+
+/// Retain only the custom tags that satisfy the predicate.
+///
+/// All other tags are preserved.
+fn retain_custom_tags(
+    tags: &mut Tags<'static>,
+    mut predicate: impl FnMut(Option<&TagFacetId>, &PlainTag<'static>) -> bool,
+) {
+    tags.plain.retain(|tag| predicate(None, tag));
+    for faceted_tags in &mut tags.facets {
+        let facet_id = &faceted_tags.facet_id;
+        if is_custom_tag_facet(facet_id) {
+            faceted_tags
+                .tags
+                .retain(|tag| predicate(Some(facet_id), tag));
+        }
+    }
+    tags.facets
+        .retain(|faceted_tags| !faceted_tags.tags.is_empty());
+}
+
+/// Check if [`encode_custom_tags()`] includes the tag.
+///
+/// Not all tags could be represented as gig tags, e.g. labels that
+/// start with a slash.
+#[must_use]
+fn is_encodable_custom_tag(facet_id: Option<&TagFacetId>, tag: &PlainTag<'static>) -> bool {
+    let tags = vec![tag.clone()];
+    let single_tag = if let Some(facet_id) = facet_id {
+        Tags {
+            plain: Vec::new(),
+            facets: vec![FacetedTags {
+                facet_id: facet_id.clone(),
+                tags,
+            }],
+        }
+    } else {
+        Tags {
+            plain: tags,
+            facets: Vec::new(),
+        }
+    };
+    !encode_custom_tags(&single_tag).is_empty()
 }
 
 #[must_use]

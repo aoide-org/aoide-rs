@@ -699,3 +699,110 @@ fn tracks_are_not_dropped_into_locked_playlists() {
     let messages = drop_tracks_on_panel(&editor, &[new_track_uid()], BOTTOM_OF_PANEL);
     assert_eq!(Vec::<&EntriesEdit>::new(), dropped_edits(&messages));
 }
+
+#[test]
+fn unsaved_changes_are_reported_as_pending_edit() {
+    let mut editor = editor_with_selected(new_playlist("Playlist".to_owned()), 0);
+    let mut draft = PlaylistDraft::default();
+    assert!(matches!(
+        draft.sync_pending_edit(Some(&editor)),
+        PlaylistDraftEdit::Unmodified
+    ));
+    draft.notes = "Notes".to_owned();
+    assert!(matches!(
+        draft.sync_pending_edit(Some(&editor)),
+        PlaylistDraftEdit::Savable(PlaylistAction::Update { notes, .. }) if notes == "Notes"
+    ));
+    draft.title.clear();
+    assert!(matches!(
+        draft.sync_pending_edit(Some(&editor)),
+        PlaylistDraftEdit::NotSavable
+    ));
+    draft.title = "Playlist".to_owned();
+    editor.set_collection_busy(true);
+    assert!(matches!(
+        draft.sync_pending_edit(Some(&editor)),
+        PlaylistDraftEdit::NotSavable
+    ));
+    // The panel has been closed.
+    assert!(matches!(
+        draft.sync_pending_edit(None),
+        PlaylistDraftEdit::Unmodified
+    ));
+}
+
+/// Click everywhere in the upper part of the panel and return all actions
+/// that would discard the draft.
+fn click_discarding_actions(is_modified: bool) -> Vec<&'static str> {
+    let ctx = Context::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let msg_tx = MessageSender::new(ctx.clone(), tx);
+    let selected = new_loaded_playlist(new_playlist("Playlist".to_owned()), 0);
+    let other = new_loaded_playlist(new_playlist("Other".to_owned()), 0);
+    let mut editor = PlaylistEditor::new();
+    let request_id =
+        editor.start_request(&Operation::Reload, Some(selected.entity.hdr.uid.clone()));
+    let mut outcome = outcome(request_id, Some(selected));
+    outcome
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .playlists
+        .push(summary_of(&other));
+    assert!(editor.finish_request(outcome));
+
+    let mut discarding = Vec::new();
+    for y in (6..120).step_by(6) {
+        for x in [20.0, 100.0, 384.0, 392.0] {
+            let mut draft = PlaylistDraft::default();
+            drop(draft.sync_pending_edit(Some(&editor)));
+            draft.new_title = "New".to_owned();
+            if is_modified {
+                draft.notes = "Notes".to_owned();
+            }
+            #[expect(clippy::cast_precision_loss)]
+            let pos = egui::pos2(x, y as f32);
+            for events in std::iter::once(vec![]).chain(crate::test_util::click_events(pos)) {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    render_playlist_panel(
+                        ui,
+                        &msg_tx,
+                        &editor,
+                        &mut draft,
+                        PlaylistTrackContext {
+                            track_uids: &[],
+                            is_track_editor_draft_modified: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+            }
+            discarding.extend(rx.try_iter().filter_map(|msg| match msg {
+                Message::Action(Action::Playlist(PlaylistAction::Select(_))) => Some("select"),
+                Message::Action(Action::Playlist(PlaylistAction::Create { .. })) => Some("create"),
+                Message::Action(Action::Playlist(PlaylistAction::Close)) => Some("close"),
+                _ => None,
+            }));
+        }
+    }
+    discarding.sort_unstable();
+    discarding.dedup();
+    discarding
+}
+
+#[test]
+fn unsaved_changes_could_not_be_discarded_unintentionally() {
+    assert_eq!(
+        vec!["close", "create", "select"],
+        click_discarding_actions(false)
+    );
+    assert_eq!(Vec::<&str>::new(), click_discarding_actions(true));
+}

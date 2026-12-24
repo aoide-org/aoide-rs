@@ -158,6 +158,7 @@ pub(super) fn render_track_selection_editor_panel(
 
     match state {
         TrackSelectionState::Updating {
+            task_id: _,
             last_progress,
             write_files,
         } => {

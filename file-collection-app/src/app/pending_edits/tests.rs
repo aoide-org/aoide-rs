@@ -17,12 +17,13 @@ use aoide::{
 
 use crate::test_util::{click_events, message_channel};
 
-use super::super::message::{Action, Message};
+use super::super::message::{Action, Message, PlaylistAction};
 use super::*;
 
 fn no_pending_edits() -> PendingEdits {
     PendingEdits {
         draft: DraftEdit::Unmodified,
+        playlist_draft: PlaylistDraftEdit::Unmodified,
         modified_track_count: Some(0),
         is_counting: false,
         is_writing: false,
@@ -135,6 +136,16 @@ impl Harness {
             .filter_map(|msg| match msg {
                 Message::Action(Action::PendingEdits(action)) => Some(action),
                 _ => None,
+            })
+            .collect()
+    }
+
+    fn all_actions(&self) -> Vec<Action> {
+        self.msg_rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Message::Action(action) => Some(action),
+                Message::Event(_) => None,
             })
             .collect()
     }
@@ -531,5 +542,75 @@ fn reverting_could_not_be_confirmed_while_writing() {
             is_writing: true,
             ..modified_tracks(1)
         })
+    );
+}
+
+fn savable_playlist_draft() -> PlaylistDraftEdit {
+    PlaylistDraftEdit::Savable(PlaylistAction::Update {
+        title: "Playlist".to_owned(),
+        notes: String::new(),
+        locked: false,
+    })
+}
+
+#[test]
+fn unsaved_playlist_changes_prevent_closing() {
+    let pending_edits = PendingEdits {
+        playlist_draft: savable_playlist_draft(),
+        ..no_pending_edits()
+    };
+    assert!(!pending_edits.is_empty());
+    assert!(pending_edits.is_close_dialog_needed());
+    // Not related to any files.
+    assert!(!pending_edits.could_save());
+    assert!(pending_edits.could_save_before_closing());
+
+    let pending_edits = PendingEdits {
+        playlist_draft: PlaylistDraftEdit::NotSavable,
+        ..modified_tracks(1)
+    };
+    assert!(!pending_edits.is_empty());
+    assert!(pending_edits.could_save());
+    assert!(!pending_edits.could_save_before_closing());
+
+    // Invalid changes of a track must not be ignored.
+    let pending_edits = PendingEdits {
+        draft: DraftEdit::Invalid,
+        playlist_draft: savable_playlist_draft(),
+        ..no_pending_edits()
+    };
+    assert!(!pending_edits.could_save_before_closing());
+}
+
+#[test]
+fn saving_before_closing_includes_the_playlist() {
+    let harness = Harness::new();
+    let pending_edits = PendingEdits {
+        playlist_draft: savable_playlist_draft(),
+        ..modified_tracks(1)
+    };
+    harness.run_dialog_frame(Vec::new(), &pending_edits);
+    let rect = harness
+        .run_dialog_frame(Vec::new(), &pending_edits)
+        .expect("rendered");
+    let mut actions = Vec::new();
+    let mut y = rect.bottom() - 2.0;
+    while actions.is_empty() && y > rect.top() {
+        // The first button in the row.
+        for events in click_events(Pos2::new(rect.left() + 30.0, y)) {
+            harness.run_dialog_frame(events, &pending_edits);
+        }
+        actions = harness.all_actions();
+        y -= 4.0;
+    }
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [
+                Action::Playlist(PlaylistAction::Update { .. }),
+                Action::PendingEdits(PendingEditsAction::Save { draft: None })
+            ]
+        ),
+        "{actions:?}"
     );
 }

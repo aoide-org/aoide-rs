@@ -57,9 +57,18 @@ struct QueuedTrack {
     label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadState {
+    Loading,
+    Loaded,
+    /// The file needs to be loaded again before it could be played.
+    Failed,
+}
+
 /// The track that has been loaded from the queue.
 struct LoadedTrack {
     id: TrackId,
+    load_state: LoadState,
     is_playing: bool,
     duration: Option<Duration>,
     /// Calculated in the background after loading the track.
@@ -125,7 +134,16 @@ impl Playback {
         self.load(msg_tx, 0);
     }
 
-    pub(super) fn toggle_playing(&mut self) -> bool {
+    pub(super) fn toggle_playing(&mut self, msg_tx: &MessageSender) -> bool {
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.load_state == LoadState::Failed)
+        {
+            // Try again, the file might be available now.
+            self.load(msg_tx, self.queue_index);
+            return true;
+        }
         let (Some(audio_player), Some(loaded)) = (&self.audio_player, &mut self.loaded) else {
             return false;
         };
@@ -186,6 +204,7 @@ impl Playback {
         };
         self.loaded = Some(LoadedTrack {
             id: audio_player.load(file_path),
+            load_state: LoadState::Loading,
             is_playing: true,
             duration: None,
             waveform: None,
@@ -200,7 +219,10 @@ impl Playback {
             return;
         };
         match kind {
-            EventKind::Loaded { duration } => loaded.duration = duration,
+            EventKind::Loaded { duration } => {
+                loaded.load_state = LoadState::Loaded;
+                loaded.duration = duration;
+            }
             EventKind::ArtworkLoaded(artwork) => {
                 let image = ColorImage::from_rgba_unmultiplied(
                     [artwork.width, artwork.height],
@@ -219,6 +241,9 @@ impl Playback {
                 self.skip_to_next(msg_tx);
             }
             EventKind::Failed(error) => {
+                if loaded.load_state == LoadState::Loading {
+                    loaded.load_state = LoadState::Failed;
+                }
                 loaded.is_playing = false;
                 self.last_error = Some(error);
             }

@@ -706,6 +706,8 @@ struct RowContext<'a> {
     interaction: TrackListInteraction<'a>,
     tag_editing: Option<TagEditing<'a>>,
     cell_edit: &'a mut Option<CellEdit>,
+    /// The row with the edited table cell is visible.
+    is_cell_edit_visible: &'a mut bool,
     pending_open: &'a mut Option<PendingOpen>,
     tag_selection: &'a mut TagSelection,
 }
@@ -730,6 +732,15 @@ fn render_toolbar(ui: &mut Ui, msg_tx: &MessageSender, columns: &TrackListColumn
     });
 }
 
+#[must_use]
+fn table_row_height(columns: &TrackListColumns, text_height: f32) -> f32 {
+    if columns.contains(TrackListColumn::Artwork) {
+        text_height.max(ARTWORK_THUMBNAIL_IMAGE_SIZE as _)
+    } else {
+        text_height
+    }
+}
+
 /// Render the column selection and the table with all tracks.
 pub(super) fn render_track_list(
     ui: &mut Ui,
@@ -747,11 +758,7 @@ pub(super) fn render_track_list(
     ui.separator();
 
     let text_height = ui.text_style_height(&TextStyle::Body);
-    let row_height = if columns.contains(TrackListColumn::Artwork) {
-        text_height.max(ARTWORK_THUMBNAIL_IMAGE_SIZE as _)
-    } else {
-        text_height
-    };
+    let row_height = table_row_height(columns, text_height);
     let total_rows = track_list.len();
     let is_editable = interaction.is_editable();
     let tag_editing = interaction.tag_cloud.map(|tag_cloud| TagEditing {
@@ -764,6 +771,7 @@ pub(super) fn render_track_list(
     }
     // An empty list is always considered as scrolled to the end.
     let mut is_last_row_visible = total_rows == 0;
+    let mut is_cell_edit_visible = false;
     let scroll_pages = consume_page_scroll_keys(ui);
     PendingOpen::update(&mut table_state.pending_open, ui, msg_tx, &interaction);
     ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
@@ -817,6 +825,7 @@ pub(super) fn render_track_list(
                 interaction,
                 tag_editing: tag_editing.filter(|_| is_editable),
                 cell_edit: &mut table_state.cell_edit,
+                is_cell_edit_visible: &mut is_cell_edit_visible,
                 pending_open: &mut table_state.pending_open,
                 tag_selection: &mut table_state.tag_selection,
             };
@@ -828,6 +837,11 @@ pub(super) fn render_track_list(
         });
         table_state.scroll = TableScroll::from_output(&scroll_output);
     });
+    if !is_cell_edit_visible {
+        // The text field could not notice that it lost the focus after the
+        // row has been scrolled out of view or removed from the list.
+        table_state.finish_cell_edit(msg_tx);
+    }
     if let Some(tag_editing) = tag_editing {
         render_tag_cloud_window(
             ui.ctx(),
@@ -994,6 +1008,11 @@ fn render_track_list_row(
             previous_cell_edit.apply(msg_tx);
         }
     }
+    // Editing might just have been started.
+    *ctx.is_cell_edit_visible |= ctx
+        .cell_edit
+        .as_ref()
+        .is_some_and(|cell_edit| cell_edit.entity_uid == item.entity_uid);
     if is_cell_click_handled {
         // The double-click replaces the preceding click.
         *ctx.pending_open = None;

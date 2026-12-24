@@ -16,7 +16,10 @@ pub use aoide::backend_embedded::batch::revert_unsynchronized_tracks::{
     Completion, Outcome, Progress,
 };
 
-use super::{Event, EventEmitter, Library, batch_task::BatchTaskKind};
+use super::{
+    Event, EventEmitter, Library,
+    batch_task::{BatchTaskId, BatchTaskKind},
+};
 
 impl Library {
     /// Spawn a task for restoring all unsynchronized tracks from their files.
@@ -27,7 +30,7 @@ impl Library {
         &mut self,
         rt: &tokio::runtime::Handle,
         event_emitter: &E,
-    ) -> (ActionEffect, anyhow::Result<()>)
+    ) -> (ActionEffect, anyhow::Result<BatchTaskId>)
     where
         E: EventEmitter + Clone + 'static,
     {
@@ -39,16 +42,16 @@ impl Library {
         self.spawn_batch_task(
             rt,
             BatchTaskKind::RevertUnsynchronizedTracks,
-            |env, abort_flag| async move {
-                let report_progress_fn = {
-                    let event_emitter = event_emitter.clone();
-                    move |progress| {
-                        drop(
-                            event_emitter
-                                .emit_event(Event::RevertUnsynchronizedTracksProgress(progress)),
-                        );
-                    }
-                };
+            |task_id, env, abort_flag| async move {
+                let report_progress_fn =
+                    {
+                        let event_emitter = event_emitter.clone();
+                        move |progress| {
+                            drop(event_emitter.emit_event(
+                                Event::RevertUnsynchronizedTracksProgress { task_id, progress },
+                            ));
+                        }
+                    };
                 let result = revert_unsynchronized_tracks(
                     env.db_gatekeeper(),
                     collection_uid,
@@ -59,8 +62,10 @@ impl Library {
                 .await
                 .map_err(Into::into);
                 drop(
-                    event_emitter
-                        .emit_event(Event::RevertUnsynchronizedTracksFinished(Box::new(result))),
+                    event_emitter.emit_event(Event::RevertUnsynchronizedTracksFinished {
+                        task_id,
+                        result: Box::new(result),
+                    }),
                 );
             },
         )
@@ -71,7 +76,10 @@ impl Library {
         self.abort_batch_task(BatchTaskKind::RevertUnsynchronizedTracks)
     }
 
-    pub(crate) fn revert_unsynchronized_tracks_finished(&mut self) -> ActionEffect {
-        self.batch_task_finished(BatchTaskKind::RevertUnsynchronizedTracks)
+    pub(crate) fn revert_unsynchronized_tracks_finished(
+        &mut self,
+        task_id: BatchTaskId,
+    ) -> ActionEffect {
+        self.batch_task_finished(task_id)
     }
 }

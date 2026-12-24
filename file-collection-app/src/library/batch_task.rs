@@ -16,6 +16,17 @@ use aoide::{
 
 use super::{Library, State};
 
+/// Distinguishes the events of a pending batch task from those of previous tasks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BatchTaskId(u64);
+
+impl BatchTaskId {
+    #[must_use]
+    const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 /// The kind of a pending batch task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchTaskKind {
@@ -64,21 +75,34 @@ impl Library {
     ///
     /// The preconditions must have been checked by invoking
     /// [`Self::batch_task_collection_uid()`] before.
+    ///
+    /// All events of the task must contain the id that is passed to
+    /// `new_task` and returned.
     pub(super) fn spawn_batch_task<F, T>(
         &mut self,
         rt: &tokio::runtime::Handle,
         kind: BatchTaskKind,
         new_task: F,
-    ) -> (ActionEffect, anyhow::Result<()>)
+    ) -> (ActionEffect, anyhow::Result<BatchTaskId>)
     where
-        F: FnOnce(Arc<Environment>, Arc<AtomicBool>) -> T,
+        F: FnOnce(BatchTaskId, Arc<Environment>, Arc<AtomicBool>) -> T,
         T: Future<Output = ()> + Send + 'static,
     {
         debug_assert!(matches!(self.state, State::Idle));
         let abort_flag = Arc::new(AtomicBool::new(false));
-        rt.spawn(new_task(Arc::clone(self.env()), Arc::clone(&abort_flag)));
-        self.state = State::BatchTask { kind, abort_flag };
-        (ActionEffect::Changed, Ok(()))
+        let id = self.last_batch_task_id.next();
+        self.last_batch_task_id = id;
+        rt.spawn(new_task(
+            id,
+            Arc::clone(self.env()),
+            Arc::clone(&abort_flag),
+        ));
+        self.state = State::BatchTask {
+            id,
+            kind,
+            abort_flag,
+        };
+        (ActionEffect::Changed, Ok(id))
     }
 
     /// Abort the pending batch task of the given kind.
@@ -87,6 +111,7 @@ impl Library {
             State::BatchTask {
                 kind: pending_kind,
                 abort_flag,
+                ..
             } if *pending_kind == kind => {
                 log::info!("Aborting {operation}", operation = kind.operation());
                 abort_flag.store(true, Ordering::Relaxed);
@@ -99,9 +124,12 @@ impl Library {
         }
     }
 
-    /// Return to idle after the pending batch task of the given kind has finished.
-    pub(super) fn batch_task_finished(&mut self, kind: BatchTaskKind) -> ActionEffect {
-        if !self.state.is_batch_task(kind) {
+    /// Return to idle after the pending batch task has finished.
+    ///
+    /// Ignores previous tasks that have been aborted and replaced.
+    pub(super) fn batch_task_finished(&mut self, finished_id: BatchTaskId) -> ActionEffect {
+        if !matches!(self.state, State::BatchTask { id, .. } if id == finished_id) {
+            log::debug!("Ignoring finished batch task {finished_id:?}");
             return ActionEffect::Unchanged;
         }
         self.state = State::Idle;
@@ -109,9 +137,36 @@ impl Library {
     }
 }
 
-impl State {
-    #[must_use]
-    pub(super) fn is_batch_task(&self, kind: BatchTaskKind) -> bool {
-        matches!(self, Self::BatchTask { kind: pending_kind, .. } if *pending_kind == kind)
+#[cfg(test)]
+mod tests {
+    use crate::test_util::TestDir;
+
+    use super::*;
+
+    fn spawn_task(library: &mut Library, kind: BatchTaskKind) -> BatchTaskId {
+        let rt = tokio::runtime::Handle::current();
+        let (_, result) = library.spawn_batch_task(&rt, kind, |_, _, _| std::future::ready(()));
+        result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn finished_events_of_aborted_tasks_are_ignored() {
+        let dir = TestDir::new("finished_events_of_aborted_tasks_are_ignored", &[]);
+        let settings = dir.settings();
+        let env = Environment::commission(&settings.create_database_config().unwrap()).unwrap();
+        let mut library = Library::new(env, settings);
+        let kind = BatchTaskKind::ExportUnsynchronizedTracks;
+
+        let aborted_id = spawn_task(&mut library, kind);
+        // Aborts the pending task.
+        let _ = library.reset_music_dir();
+        assert!(matches!(library.state, State::Idle));
+
+        let pending_id = spawn_task(&mut library, kind);
+        assert_ne!(aborted_id, pending_id);
+        let _ = library.batch_task_finished(aborted_id);
+        assert!(matches!(library.state, State::BatchTask { id, .. } if id == pending_id));
+        let _ = library.batch_task_finished(pending_id);
+        assert!(matches!(library.state, State::Idle));
     }
 }

@@ -25,3 +25,11 @@ fn state_changes_without_memo_changes_do_not_block_subsequent_changes() {
     assert!(matches!(memo_diff, MemoDiff::Changed { .. }));
     assert!(matches!(memo_state, MemoState::Pending { .. }));
 }
+
+#[test]
+fn surrounding_whitespace_of_the_input_is_ignored() {
+    assert_eq!(None, parse_filter_from_input(" \t "));
+    let filter = parse_filter_from_input("house +120");
+    assert!(filter.is_some());
+    assert_eq!(filter, parse_filter_from_input(" house +120 "));
+}

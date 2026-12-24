@@ -25,7 +25,7 @@ use super::super::{
     App, TrackEditAction, TrackEditorState, TrackSearchAction, TrackSearchFetchedItems,
     message::{MediaTrackerSyncAction, PendingEditsAction, RevertUnsynchronizedTracksAction},
 };
-use crate::test_util::{TestDir, import_track_files};
+use crate::test_util::{TestDir, click_events, import_track_files};
 
 use super::*;
 
@@ -93,8 +93,17 @@ impl Flow {
 
     /// Run a frame and return the commands for the window.
     fn run_frame(&mut self, close_requested: bool) -> Vec<ViewportCommand> {
+        self.run_frame_with_events(close_requested, Vec::new())
+    }
+
+    fn run_frame_with_events(
+        &mut self,
+        close_requested: bool,
+        events: Vec<egui::Event>,
+    ) -> Vec<ViewportCommand> {
         let mut raw_input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
+            events,
             ..Default::default()
         };
         raw_input.viewports.insert(
@@ -139,6 +148,28 @@ impl Flow {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        for events in click_events(pos) {
+            self.run_frame_with_events(false, events);
+        }
+        self.run_frame(false);
+    }
+
+    fn send_title_edit(&self, entity_uid: TrackUid, title: &str) {
+        let edit = MultiTrackEdit::new(
+            MultiTrackFields {
+                title: Some(title.to_owned()),
+                ..Default::default()
+            },
+            CustomTagsDelta::default(),
+        )
+        .unwrap();
+        self.app.msg_tx.send_action(TrackEditAction::Apply {
+            entity_uid,
+            edit: Box::new(edit),
+        });
     }
 
     fn apply_genres(&mut self, genres: &str) {
@@ -682,4 +713,86 @@ fn stays_open_if_a_track_could_not_be_reverted() {
         .send_action(PendingEditsAction::CloseWithoutWriting);
     let commands = flow.run_until("closing is confirmed", is_close_confirmed);
     assert!(commands.contains(&ViewportCommand::Close));
+}
+
+fn track_list_edit_error(app: &App) -> Option<&str> {
+    let Some(ModelMode::TrackSearch(track_search)) = &app.mdl.mode else {
+        return None;
+    };
+    track_search.track_list_edit_error.as_deref()
+}
+
+#[test]
+fn saving_on_demand_waits_for_pending_track_edits() {
+    let mut flow = Flow::new("saving_on_demand_waits_for_pending_track_edits");
+    flow.send_title_edit(flow.entity_uid.clone(), "Edited title");
+    // Sent before the edit has been written into the database.
+    flow.app
+        .msg_tx
+        .send_action(PendingEditsAction::Save { draft: None });
+    flow.run_until("files are written", |app| {
+        is_export_finished(app)
+            && app.mdl.modified_track_count.count == Some(0)
+            && !app.mdl.modified_track_count.is_counting()
+    });
+    assert!(flow.file_contains("Edited title"));
+}
+
+#[test]
+fn successful_edits_do_not_hide_the_errors_of_others() {
+    let mut flow = Flow::new("successful_edits_do_not_hide_the_errors_of_others");
+    let unknown_uid = TrackUid::from_untyped(aoide::EntityUid::random());
+    flow.send_title_edit(unknown_uid.clone(), "Unknown");
+    flow.send_title_edit(flow.entity_uid.clone(), "First");
+    flow.send_title_edit(flow.entity_uid.clone(), "Second");
+    flow.run_frame(false);
+    flow.run_until("all edits are finished", |app| {
+        app.mdl.active_track_writes == 0
+    });
+    assert!(track_list_edit_error(&flow.app).is_some());
+
+    // The error is discarded when editing again.
+    flow.send_title_edit(flow.entity_uid.clone(), "Third");
+    flow.run_frame(false);
+    flow.run_until("edit is finished", |app| app.mdl.active_track_writes == 0);
+    assert_eq!(None, track_list_edit_error(&flow.app));
+
+    // Files are not written after an edit has failed.
+    flow.send_title_edit(unknown_uid, "Unknown");
+    flow.app
+        .msg_tx
+        .send_action(PendingEditsAction::Save { draft: None });
+    flow.run_frame(false);
+    flow.run_until("edit is finished", |app| app.mdl.active_track_writes == 0);
+    flow.run_frame(false);
+    assert!(track_list_edit_error(&flow.app).is_some());
+    assert!(!flow.app.mdl.write_files_after_track_writes);
+}
+
+/// Click all items of the view menu until leaving the track search.
+fn leave_track_search_by_view_menu(flow: &mut Flow) -> bool {
+    for y in (30..160).step_by(8) {
+        flow.click(Pos2::new(90.0, 10.0));
+        #[expect(clippy::cast_precision_loss)]
+        flow.click(Pos2::new(110.0, y as f32));
+        if !matches!(flow.app.mdl.mode, Some(ModelMode::TrackSearch(_))) {
+            return true;
+        }
+        // Close the menu.
+        flow.click(Pos2::new(700.0, 890.0));
+    }
+    false
+}
+
+#[test]
+fn menu_does_not_discard_the_draft_of_the_track_editor() {
+    let mut flow = Flow::new("menu_does_not_discard_the_draft_of_the_track_editor");
+    flow.open_track_editor_with_title("Draft title");
+    assert!(!leave_track_search_by_view_menu(&mut flow));
+    assert!(flow.pending_edits().is_draft_modified());
+
+    // Available again after discarding the draft.
+    flow.app.msg_tx.send_action(TrackEditAction::Close);
+    flow.run_frame(false);
+    assert!(leave_track_search_by_view_menu(&mut flow));
 }

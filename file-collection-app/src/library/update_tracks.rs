@@ -11,7 +11,9 @@ use aoide::{TrackUid, desktop_app::ActionEffect};
 pub use aoide::backend_embedded::batch::update_tracks::{Completion, Outcome, Progress};
 
 use super::{
-    Event, EventEmitter, Library, batch_task::BatchTaskKind, track_edit::export_params,
+    Event, EventEmitter, Library,
+    batch_task::{BatchTaskId, BatchTaskKind},
+    track_edit::export_params,
     ui::MultiTrackEdit,
 };
 
@@ -27,7 +29,7 @@ impl Library {
         entity_uids: Vec<TrackUid>,
         edit: MultiTrackEdit,
         write_files: bool,
-    ) -> (ActionEffect, anyhow::Result<()>)
+    ) -> (ActionEffect, anyhow::Result<BatchTaskId>)
     where
         E: EventEmitter + Clone + 'static,
     {
@@ -39,11 +41,14 @@ impl Library {
         self.spawn_batch_task(
             rt,
             BatchTaskKind::UpdateTracks,
-            |env, abort_flag| async move {
+            |task_id, env, abort_flag| async move {
                 let report_progress_fn = {
                     let event_emitter = event_emitter.clone();
                     move |progress| {
-                        drop(event_emitter.emit_event(Event::UpdateTracksProgress(progress)));
+                        drop(
+                            event_emitter
+                                .emit_event(Event::UpdateTracksProgress { task_id, progress }),
+                        );
                     }
                 };
                 let edit = Arc::new(edit);
@@ -61,7 +66,10 @@ impl Library {
                 )
                 .await
                 .map_err(Into::into);
-                drop(event_emitter.emit_event(Event::UpdateTracksFinished(Box::new(result))));
+                drop(event_emitter.emit_event(Event::UpdateTracksFinished {
+                    task_id,
+                    result: Box::new(result),
+                }));
             },
         )
     }
@@ -71,7 +79,7 @@ impl Library {
         self.abort_batch_task(BatchTaskKind::UpdateTracks)
     }
 
-    pub(crate) fn update_tracks_finished(&mut self) -> ActionEffect {
-        self.batch_task_finished(BatchTaskKind::UpdateTracks)
+    pub(crate) fn update_tracks_finished(&mut self, task_id: BatchTaskId) -> ActionEffect {
+        self.batch_task_finished(task_id)
     }
 }

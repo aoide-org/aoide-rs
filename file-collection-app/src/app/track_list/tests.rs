@@ -1379,3 +1379,42 @@ fn clicking_the_artwork_plays_the_track() {
         track_uids.as_slice()
     );
 }
+
+#[test]
+fn scrolling_the_edited_cell_out_of_view_applies_the_text() {
+    let harness = many_tracks_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.double_click(FIRST_ROW_LABEL_POS);
+    harness.type_text("!");
+    assert!(harness.is_editing());
+
+    let page_height = harness.table_state.borrow().scroll.page_height;
+    harness.frame(
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -2.0 * page_height),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+        false,
+    );
+    harness.wait();
+    assert!(harness.table_state.borrow().scroll.offset > 100.0);
+    assert!(!harness.is_editing());
+    assert_single_edit(&harness, 0, title_fields("Track 0!"));
+}
+
+#[test]
+fn removing_the_edited_track_from_the_list_applies_the_text() {
+    let mut harness = title_only_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.double_click(FIRST_ROW_LABEL_POS);
+    harness.type_text("!");
+    let removed = harness.track_list.remove(0);
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    assert!(!harness.is_editing());
+    harness.track_list.insert(0, removed);
+    assert_single_edit(&harness, 0, title_fields("First!"));
+}

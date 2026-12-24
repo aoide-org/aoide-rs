@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 use url::Url;
 
@@ -36,13 +36,24 @@ const TOKEN_CACHE_FILE_NAME: &str = "spotify_token.json";
 /// Refresh access tokens ahead of their expiration.
 const EXPIRATION_MARGIN: Duration = Duration::from_secs(60);
 
+/// Browsers might open speculative connections without sending a request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
     access_token: String,
     expires_in: u64,
     #[serde(default)]
     refresh_token: Option<String>,
+    /// Might be omitted if unchanged.
     #[serde(default)]
+    scope: Option<String>,
+}
+
+/// The authorization before requesting a token.
+#[derive(Debug, Default)]
+struct PreviousGrant {
+    refresh_token: String,
     scope: String,
 }
 
@@ -60,6 +71,7 @@ pub(super) struct Authorization {
     access_token: String,
     expires_at: Instant,
     refresh_token: String,
+    scope: String,
 }
 
 impl Authorization {
@@ -71,27 +83,24 @@ impl Authorization {
         config_dir: &Path,
     ) -> anyhow::Result<Self> {
         let cache_file_path = config_dir.join(TOKEN_CACHE_FILE_NAME);
-        if let Some(refresh_token) = load_cached_refresh_token(&cache_file_path, &client_id) {
+        if let Some(cached) = load_cached_grant(&cache_file_path, &client_id) {
             log::info!("Refreshing cached Spotify authorization");
-            match request_token(
+            let refreshed = request_token(
                 http,
                 &[
                     ("grant_type", "refresh_token"),
-                    ("refresh_token", &refresh_token),
+                    ("refresh_token", &cached.refresh_token),
                     ("client_id", &client_id),
                 ],
             )
             .await
-            {
-                Ok(response) => {
-                    return Self::from_response(
-                        client_id,
-                        cache_file_path,
-                        response,
-                        refresh_token,
-                    );
-                }
+            .and_then(|response| {
+                Self::from_response(client_id.clone(), cache_file_path.clone(), response, cached)
+            });
+            match refreshed {
+                Ok(authorization) => return Ok(authorization),
                 Err(err) => {
+                    // Authorize again, e.g. if another scope is required.
                     log::warn!("Failed to refresh cached Spotify authorization: {err:#}");
                 }
             }
@@ -132,14 +141,18 @@ impl Authorization {
             ],
         )
         .await?;
-        Self::from_response(client_id, cache_file_path, response, String::new())
+        let requested = PreviousGrant {
+            refresh_token: String::new(),
+            scope: SCOPES.join(" "),
+        };
+        Self::from_response(client_id, cache_file_path, response, requested)
     }
 
     fn from_response(
         client_id: String,
         cache_file_path: PathBuf,
         response: TokenResponse,
-        previous_refresh_token: String,
+        previous: PreviousGrant,
     ) -> anyhow::Result<Self> {
         let TokenResponse {
             access_token,
@@ -148,7 +161,8 @@ impl Authorization {
             scope,
         } = response;
         // The refresh token might not be renewed.
-        let refresh_token = refresh_token.unwrap_or(previous_refresh_token);
+        let refresh_token = refresh_token.unwrap_or(previous.refresh_token);
+        let scope = scope.unwrap_or(previous.scope);
         if refresh_token.is_empty() {
             bail!("missing refresh token");
         }
@@ -157,14 +171,13 @@ impl Authorization {
                 .split_whitespace()
                 .any(|granted| granted == **required)
         }) {
-            // Not cached to enforce re-authorization next time.
             bail!("missing scope {missing_scope}");
         }
         store_cached_refresh_token(
             &cache_file_path,
             &TokenCache {
                 client_id: client_id.clone(),
-                scope,
+                scope: scope.clone(),
                 refresh_token: refresh_token.clone(),
             },
         );
@@ -174,6 +187,7 @@ impl Authorization {
             access_token,
             expires_at: Instant::now() + Duration::from_secs(expires_in),
             refresh_token,
+            scope,
         })
     }
 
@@ -194,7 +208,10 @@ impl Authorization {
                 std::mem::take(&mut self.client_id),
                 std::mem::take(&mut self.cache_file_path),
                 response,
-                std::mem::take(&mut self.refresh_token),
+                PreviousGrant {
+                    refresh_token: std::mem::take(&mut self.refresh_token),
+                    scope: std::mem::take(&mut self.scope),
+                },
             )?;
         }
         Ok(&self.access_token)
@@ -224,12 +241,15 @@ async fn request_token(
 }
 
 #[must_use]
-fn load_cached_refresh_token(file_path: &Path, client_id: &str) -> Option<String> {
+fn load_cached_grant(file_path: &Path, client_id: &str) -> Option<PreviousGrant> {
     let json = std::fs::read(file_path).ok()?;
     let cache = serde_json::from_slice::<TokenCache>(&json)
         .inspect_err(|err| log::warn!("Failed to parse cached Spotify token: {err:#}"))
         .ok()?;
-    (cache.client_id == client_id).then_some(cache.refresh_token)
+    (cache.client_id == client_id).then_some(PreviousGrant {
+        refresh_token: cache.refresh_token,
+        scope: cache.scope,
+    })
 }
 
 fn store_cached_refresh_token(file_path: &Path, cache: &TokenCache) {
@@ -254,34 +274,54 @@ fn write_private_file(file_path: &Path, contents: &[u8]) -> std::io::Result<()> 
     options.open(file_path)?.write_all(contents)
 }
 
+/// Read the first line of an HTTP request.
+///
+/// The remaining request is not needed.
+async fn read_request_line(stream: &mut TcpStream) -> std::io::Result<String> {
+    let mut buf = vec![0; 8192];
+    let mut len = 0;
+    while len < buf.len() && !buf[..len].windows(2).any(|w| w == b"\r\n") {
+        let read = stream.read(&mut buf[len..]).await?;
+        if read == 0 {
+            break;
+        }
+        len += read;
+    }
+    let request = String::from_utf8_lossy(&buf[..len]);
+    Ok(request.lines().next().unwrap_or_default().to_owned())
+}
+
 /// Wait for the redirect from the browser.
+///
+/// Connections without a valid request are ignored.
 async fn receive_authorization_code(
     listener: &TcpListener,
     expected_state: &str,
 ) -> anyhow::Result<String> {
     loop {
         let (mut stream, _) = listener.accept().await?;
-        let mut buf = vec![0; 8192];
-        let mut len = 0;
-        // Only the request line is needed.
-        while len < buf.len() && !buf[..len].windows(2).any(|w| w == b"\r\n") {
-            let read = stream.read(&mut buf[len..]).await?;
-            if read == 0 {
-                break;
-            }
-            len += read;
-        }
-        let request = String::from_utf8_lossy(&buf[..len]);
-        let target = request
-            .lines()
-            .next()
-            .and_then(|request_line| request_line.strip_prefix("GET "))
+        let request_line =
+            match tokio::time::timeout(REQUEST_TIMEOUT, read_request_line(&mut stream)).await {
+                Ok(Ok(request_line)) => request_line,
+                Ok(Err(err)) => {
+                    log::debug!("Ignoring failed connection: {err}");
+                    continue;
+                }
+                Err(_) => {
+                    log::debug!("Ignoring idle connection");
+                    continue;
+                }
+            };
+        let target = request_line
+            .strip_prefix("GET ")
             .and_then(|rest| rest.split_whitespace().next())
             .unwrap_or_default();
-        let url = Url::parse("http://127.0.0.1")
+        let redirect_url = Url::parse("http://127.0.0.1")
             .expect("valid URL")
-            .join(target)?;
-        if url.path() != REDIRECT_PATH {
+            .join(target)
+            .ok()
+            .filter(|url| url.path() == REDIRECT_PATH);
+        let Some(url) = redirect_url else {
             // Ignore unrelated requests, e.g. for favicon.ico.
             drop(
                 stream
@@ -289,7 +329,7 @@ async fn receive_authorization_code(
                     .await,
             );
             continue;
-        }
+        };
         let query_param = |name: &str| {
             url.query_pairs()
                 .find(|(key, _)| key == name)
@@ -313,5 +353,86 @@ async fn receive_authorization_code(
         );
         drop(stream.write_all(response.as_bytes()).await);
         return result;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATE: &str = "state";
+
+    fn response(scope: Option<&str>) -> TokenResponse {
+        TokenResponse {
+            access_token: "access".to_owned(),
+            expires_in: 3600,
+            refresh_token: None,
+            scope: scope.map(ToOwned::to_owned),
+        }
+    }
+
+    fn authorize(
+        cache_file_path: PathBuf,
+        response: TokenResponse,
+        previous_scope: &str,
+    ) -> anyhow::Result<Authorization> {
+        let previous = PreviousGrant {
+            refresh_token: "refresh".to_owned(),
+            scope: previous_scope.to_owned(),
+        };
+        Authorization::from_response("client".to_owned(), cache_file_path, response, previous)
+    }
+
+    #[test]
+    fn omitted_scope_is_unchanged() {
+        let dir = crate::test_util::TestDir::new("spotify_omitted_scope_is_unchanged", &[]);
+        let cache_file_path = dir.config_dir().join(TOKEN_CACHE_FILE_NAME);
+        let all_scopes = SCOPES.join(" ");
+
+        assert!(authorize(cache_file_path.clone(), response(None), SCOPES[0]).is_err());
+        assert!(
+            authorize(
+                cache_file_path.clone(),
+                response(Some(SCOPES[0])),
+                &all_scopes
+            )
+            .is_err()
+        );
+        assert!(!cache_file_path.exists());
+
+        let authorization =
+            authorize(cache_file_path.clone(), response(None), &all_scopes).unwrap();
+        assert_eq!(all_scopes, authorization.scope);
+        let cached = load_cached_grant(&cache_file_path, "client").unwrap();
+        assert_eq!(all_scopes, cached.scope);
+        assert_eq!("refresh", cached.refresh_token);
+    }
+
+    #[tokio::test]
+    async fn idle_and_invalid_connections_do_not_block_the_redirect() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepted in the order of connecting.
+        let _idle = TcpStream::connect(addr).await.unwrap();
+        drop(TcpStream::connect(addr).await.unwrap());
+        let mut unrelated = TcpStream::connect(addr).await.unwrap();
+        unrelated
+            .write_all(b"GET /favicon.ico HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut redirect = TcpStream::connect(addr).await.unwrap();
+        redirect
+            .write_all(b"GET /callback?code=123&state=state HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+
+        let code = tokio::time::timeout(
+            5 * REQUEST_TIMEOUT,
+            receive_authorization_code(&listener, STATE),
+        )
+        .await
+        .expect("not blocked")
+        .unwrap();
+        assert_eq!("123", code);
     }
 }

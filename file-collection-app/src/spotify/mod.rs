@@ -23,7 +23,7 @@ mod matching;
 
 use self::{
     auth::Authorization,
-    client::{ADD_PLAYLIST_ITEMS_LIMIT, Client, NewPlaylist, Track},
+    client::{ADD_PLAYLIST_ITEMS_LIMIT, Client, NewPlaylist, Playlist, Track},
     matching::NormalizedTrack,
 };
 
@@ -37,8 +37,8 @@ pub struct CliOptions {
     query_file: Option<PathBuf>,
 
     /// Name of the new playlist.
-    #[arg(long)]
-    name: String,
+    #[arg(long, required_unless_present = "resume_playlist_id")]
+    name: Option<String>,
 
     /// Description of the new playlist.
     #[arg(long)]
@@ -61,6 +61,26 @@ pub struct CliOptions {
     /// Only print the matched tracks without creating a playlist.
     #[arg(long)]
     dry_run: bool,
+
+    /// Continue with adding tracks to an incomplete playlist.
+    ///
+    /// Requires the same query and an unmodified library.
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "resume_offset",
+        conflicts_with_all = ["name", "description", "public"]
+    )]
+    resume_playlist_id: Option<String>,
+
+    /// The number of tracks that have already been added to the incomplete playlist.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        requires = "resume_playlist_id",
+        conflicts_with = "name"
+    )]
+    resume_offset: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +364,8 @@ pub(crate) async fn run_cli(
         client_id,
         redirect_port,
         dry_run,
+        resume_playlist_id,
+        resume_offset,
     } = options;
 
     let local_tracks = find_local_tracks(library, rt, query_file.as_deref()).await?;
@@ -371,30 +393,80 @@ pub(crate) async fn run_cli(
         bail!("no tracks matched");
     }
 
-    let playlist = client
-        .create_playlist(&NewPlaylist {
-            name: &name,
-            public,
-            description: description.as_deref(),
-        })
-        .await
-        .context("create playlist")?;
-    for chunk in matched_uris.chunks(ADD_PLAYLIST_ITEMS_LIMIT) {
-        client
-            .add_playlist_items(&playlist.id, chunk)
+    let total = matched_uris.len();
+    let mut added = resume_offset.unwrap_or(0);
+    let Some(remaining_uris) = matched_uris.get(added..) else {
+        bail!("cannot resume after {added} track(s) with only {total} matched track(s)");
+    };
+    let (playlist_id, playlist_url) = if let Some(id) = resume_playlist_id {
+        let url = format!("https://open.spotify.com/playlist/{id}");
+        (id, url)
+    } else {
+        let Some(name) = &name else {
+            bail!("missing playlist name");
+        };
+        let Playlist { id, external_urls } = client
+            .create_playlist(&NewPlaylist {
+                name,
+                public,
+                description: description.as_deref(),
+            })
             .await
-            .context("add tracks to playlist")?;
-    }
-    eprintln!(
-        "Created playlist \"{name}\" with {count} track(s)",
-        count = matched_uris.len()
-    );
-    println!(
-        "{url}",
-        url = playlist
-            .external_urls
+            .context("create playlist")?;
+        let url = external_urls
             .spotify
-            .unwrap_or_else(|| format!("spotify:playlist:{id}", id = playlist.id))
-    );
+            .unwrap_or_else(|| format!("spotify:playlist:{id}"));
+        (id, url)
+    };
+    for chunk in remaining_uris.chunks(ADD_PLAYLIST_ITEMS_LIMIT) {
+        if let Err(err) = client.add_playlist_items(&playlist_id, chunk).await {
+            eprintln!("The playlist is incomplete: {playlist_url}");
+            eprintln!(
+                "Either delete it or run the command again with the same query and the following \
+                 options instead of the name, description, and visibility:"
+            );
+            eprintln!("  --resume-playlist-id {playlist_id} --resume-offset {added}");
+            return Err(err.context(format!(
+                "added only {added} of {total} track(s) to playlist {playlist_url}"
+            )));
+        }
+        added += chunk.len();
+    }
+    eprintln!("Playlist contains {added} track(s)");
+    println!("{playlist_url}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<CliOptions, clap::Error> {
+        CliOptions::try_parse_from(
+            ["create-spotify-playlist", "--client-id", "client"]
+                .iter()
+                .chain(args),
+        )
+    }
+
+    #[test]
+    fn either_create_or_resume_a_playlist() {
+        assert!(parse(&["--name", "Playlist"]).is_ok());
+        assert!(parse(&["--resume-playlist-id", "id", "--resume-offset", "100"]).is_ok());
+
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--resume-playlist-id", "id"]).is_err());
+        assert!(parse(&["--name", "Playlist", "--resume-offset", "100"]).is_err());
+        assert!(
+            parse(&[
+                "--name",
+                "Playlist",
+                "--resume-playlist-id",
+                "id",
+                "--resume-offset",
+                "100"
+            ])
+            .is_err()
+        );
+    }
 }

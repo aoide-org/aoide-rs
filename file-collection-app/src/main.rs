@@ -4,6 +4,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 use anyhow::{Context as _, bail};
@@ -110,7 +111,7 @@ enum CliSearchOutputMode {
 
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "TODO: Extract CLI code.")]
-async fn main() {
+async fn main() -> ExitCode {
     env_logger::Builder::new()
         .filter_level(DEFAULT_LOG_FILTER_LEVEL)
         // Parse environment variables after configuring all default option(s).
@@ -119,7 +120,7 @@ async fn main() {
 
     let Some(config_dir) = app_config_dir() else {
         log::error!("Config directory is unavailable");
-        return;
+        return ExitCode::FAILURE;
     };
     debug_assert!(config_dir.exists());
     match config_dir
@@ -149,14 +150,14 @@ async fn main() {
             Ok(settings) => settings,
             Err(err) => {
                 log::error!("Failed to restore aoide settings: {err}");
-                return;
+                return ExitCode::FAILURE;
             }
         };
     let aoide_db_config = match aoide_initial_settings.create_database_config() {
         Ok(db_config) => db_config,
         Err(err) => {
             log::error!("Failed to create aoide database config: {err}");
-            return;
+            return ExitCode::FAILURE;
         }
     };
     log::debug!("Commissioning aoide library backend: {aoide_db_config:?}");
@@ -164,7 +165,7 @@ async fn main() {
         Ok(library_backend) => library_backend,
         Err(err) => {
             log::error!("Failed to commission aoide library backend: {err}");
-            return;
+            return ExitCode::FAILURE;
         }
     };
     let library = Library::new(aoide_env, aoide_initial_settings);
@@ -173,7 +174,7 @@ async fn main() {
         Ok(handle) => handle,
         Err(err) => {
             log::error!("No Tokio runtime: {err}");
-            return;
+            return ExitCode::FAILURE;
         }
     };
 
@@ -190,7 +191,7 @@ async fn main() {
                 Ok(search_params) => search_params,
                 Err(err) => {
                     log::error!("Failed to read search params from stdin: {err:#}");
-                    return;
+                    return ExitCode::FAILURE;
                 }
             };
             let result = search_tracks_headless(&library, &rt, search_params, |fetched_tracks| {
@@ -208,9 +209,11 @@ async fn main() {
             })
             .await;
             if let Err(err) = result {
-                log::warn!("{err:#}");
+                // The results might be incomplete.
+                log::error!("Failed to search tracks: {err:#}");
+                return ExitCode::FAILURE;
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         #[cfg(feature = "spotify")]
         CliCommand::CreateSpotifyPlaylist(options) => {
@@ -218,9 +221,9 @@ async fn main() {
             library.spawn_background_tasks(&rt, config_dir.clone());
             if let Err(err) = spotify::run_cli(&library, &rt, &config_dir, options).await {
                 log::error!("Failed to create Spotify playlist: {err:#}");
-                std::process::exit(1);
+                return ExitCode::FAILURE;
             }
-            return;
+            return ExitCode::SUCCESS;
         }
     }
 
@@ -240,6 +243,7 @@ async fn main() {
         }),
     )
     .unwrap();
+    ExitCode::SUCCESS
 }
 
 /// Read JSON track search params.
@@ -278,6 +282,8 @@ fn read_search_params(
 ///
 /// Requires that the background tasks of the library have been spawned.
 /// The callback is invoked repeatedly with the next chunk of fetched tracks.
+///
+/// Fails if no collection is available for searching.
 async fn search_tracks_headless(
     library: &Library,
     rt: &tokio::runtime::Handle,
@@ -288,7 +294,24 @@ async fn search_tracks_headless(
     let _ = library.search_tracks_with_params(search_params);
     let mut offset = 0;
     let mut subscriber = library.subscribe_track_search_state_changed();
-    while let Ok(()) = subscriber.changed().await {
+    let mut collection_subscriber = library.subscribe_collection_state_changed();
+    loop {
+        // Without a collection the state of the track search would never change.
+        ensure_collection_expected(library)?;
+        tokio::select! {
+            changed = subscriber.changed() => {
+                if changed.is_err() {
+                    bail!("track search is unavailable");
+                }
+            }
+            changed = collection_subscriber.changed() => {
+                if changed.is_err() {
+                    bail!("collection is unavailable");
+                }
+                drop(collection_subscriber.read_ack());
+                continue;
+            }
+        }
         {
             let state = subscriber.read_ack();
             if state.is_pending() {
@@ -315,6 +338,32 @@ async fn search_tracks_headless(
         }
         log::info!("Fetching more tracks");
         let _ = library.fetch_more_track_search_results(rt);
+    }
+    Ok(())
+}
+
+/// Fails if waiting for the collection is pointless.
+fn ensure_collection_expected(library: &Library) -> anyhow::Result<()> {
+    use library::collection::{
+        RestoringFromMusicDirectoryFinishedState, RestoringFromMusicDirectoryState, State,
+    };
+    if library.read_settings_state().music_dir().is_none() {
+        bail!("no music directory configured");
+    }
+    let state = library.read_collection_state();
+    if let Some(err) = state.last_error() {
+        bail!("loading the collection failed: {err}");
+    }
+    if matches!(
+        *state,
+        State::RestoringFromMusicDirectory {
+            state: RestoringFromMusicDirectoryState::Finished(
+                RestoringFromMusicDirectoryFinishedState::NestedDirectoriesConflict { .. }
+            ),
+            ..
+        }
+    ) {
+        bail!("the music directory conflicts with the nested directories of other collections");
     }
     Ok(())
 }
@@ -372,3 +421,6 @@ fn app_data_dir() -> Option<PathBuf> {
         .map(init_data_dir)
         .map(Path::to_path_buf)
 }
+
+#[cfg(test)]
+mod tests;

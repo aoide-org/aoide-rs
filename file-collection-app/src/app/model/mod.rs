@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use aoide::{TrackEntity, TrackUid, media::content::ContentPath};
 
 use crate::library::{
-    Library, export_unsynchronized_tracks, revert_unsynchronized_tracks, track_search,
+    BatchTaskId, Library, export_unsynchronized_tracks, revert_unsynchronized_tracks, track_search,
     ui::TrackListItem, update_tracks,
 };
 
@@ -34,10 +34,12 @@ pub(crate) enum ModelMode {
         content_paths_with_count: Vec<(ContentPath<'static>, usize)>,
     },
     ExportUnsynchronizedTracks {
+        task_id: BatchTaskId,
         last_progress: Option<export_unsynchronized_tracks::Progress>,
         final_outcome: Option<Result<Box<export_unsynchronized_tracks::Outcome>, String>>,
     },
     RevertUnsynchronizedTracks {
+        task_id: BatchTaskId,
         last_progress: Option<revert_unsynchronized_tracks::Progress>,
         final_outcome: Option<Result<Box<revert_unsynchronized_tracks::Outcome>, String>>,
     },
@@ -48,7 +50,9 @@ pub(crate) struct TrackSearchMode {
     pub(crate) memo_state: track_search::MemoState,
     pub(crate) track_list: Option<Vec<TrackListItem>>,
     pub(crate) edit: Option<TrackSearchEdit>,
-    /// The error of the last edit that was applied directly in the track list.
+    /// The error of the last failed edit that was applied directly in the track list.
+    ///
+    /// Kept until editing again after all pending edits have finished.
     pub(crate) track_list_edit_error: Option<String>,
 }
 
@@ -207,6 +211,7 @@ pub(crate) enum TrackSelectionState {
         last_outcome: Option<Result<Box<update_tracks::Outcome>, String>>,
     },
     Updating {
+        task_id: BatchTaskId,
         last_progress: Option<update_tracks::Progress>,
         write_files: bool,
     },
@@ -324,8 +329,9 @@ pub(crate) struct Model {
     /// The number of single track edits that are still written into the database.
     pub(crate) active_track_writes: usize,
 
-    /// Continue with writing all modified tracks after the draft of the track editor has been saved.
-    pub(crate) write_files_after_saving_draft: bool,
+    /// Continue with writing all modified tracks into their files after all
+    /// single track edits have been written into the database successfully.
+    pub(crate) write_files_after_track_writes: bool,
 
     pub(crate) close_state: CloseState,
 
@@ -357,7 +363,7 @@ impl Model {
             settings_dir,
             modified_track_count: Default::default(),
             active_track_writes: 0,
-            write_files_after_saving_draft: false,
+            write_files_after_track_writes: false,
             close_state: Default::default(),
             is_revert_confirmation_open: false,
             tag_cloud: None,

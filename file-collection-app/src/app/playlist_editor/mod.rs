@@ -6,7 +6,8 @@
 //! The playlists are displayed in a side panel next to the track list.
 //! Tracks are added to the selected playlist from the track list.
 //!
-//! All modifications are written into the database immediately. They are
+//! All modifications except those of the title, notes, and lock are written
+//! into the database immediately. They are
 //! executed one after another and the playlists are reloaded afterwards.
 
 use std::ops::{Range, RangeInclusive};
@@ -36,6 +37,8 @@ pub(super) const PANEL_DEFAULT_WIDTH: f32 = 360.0;
 const PLAYLIST_LIST_MAX_HEIGHT_RATIO: f32 = 0.3;
 
 const NOTES_ROWS: usize = 2;
+
+const UNSAVED_CHANGES_HINT: &str = "Save or revert the changes of the selected playlist first.";
 
 /// The playlists of the current collection.
 #[derive(Debug, Default)]
@@ -553,10 +556,50 @@ impl PlaylistDraft {
 
     #[must_use]
     fn is_modified(&self, playlist: &Playlist) -> bool {
-        self.title.trim() != playlist.title
-            || self.notes.trim() != playlist.notes.as_deref().unwrap_or_default()
+        self.title.trim() != playlist.title.trim()
+            || self.notes.trim() != playlist.notes.as_deref().unwrap_or_default().trim()
             || self.locked != playlist.flags.contains(Flags::LOCKED)
     }
+
+    /// The action for saving the title, notes, and lock.
+    #[must_use]
+    fn update_action(&self) -> PlaylistAction {
+        PlaylistAction::Update {
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            locked: self.locked,
+        }
+    }
+
+    /// Synchronize the draft and return the unsaved changes.
+    #[must_use]
+    pub(super) fn sync_pending_edit(
+        &mut self,
+        editor: Option<&PlaylistEditor>,
+    ) -> PlaylistDraftEdit {
+        let selected = editor.and_then(PlaylistEditor::selected);
+        self.sync_with(selected, editor.and_then(PlaylistEditor::shifted_entries));
+        let Some((editor, selected)) = editor.zip(selected) else {
+            return PlaylistDraftEdit::Unmodified;
+        };
+        if !self.is_modified(&selected.entity.body.playlist) {
+            PlaylistDraftEdit::Unmodified
+        } else if editor.selected_for_update().is_some() && normalize_title(&self.title).is_some() {
+            PlaylistDraftEdit::Savable(self.update_action())
+        } else {
+            PlaylistDraftEdit::NotSavable
+        }
+    }
+}
+
+/// The unsaved title, notes, and lock of the selected playlist.
+#[derive(Debug)]
+pub(super) enum PlaylistDraftEdit {
+    Unmodified,
+    /// Could be saved by the action.
+    Savable(PlaylistAction),
+    /// Either the title is missing or the playlist is currently busy.
+    NotSavable,
 }
 
 /// The context of the track list for adding tracks.
@@ -580,13 +623,17 @@ pub(super) fn render_playlist_panel(
     if let Some(dragged) = DragAndDrop::payload::<DraggedTracks>(ui.ctx()) {
         paint_dragged_text(ui.ctx(), dragged.label.clone());
     }
-    render_header(ui, msg_tx, editor);
+    // Selecting another playlist or closing the panel would discard the draft.
+    let is_modified = editor
+        .selected()
+        .is_some_and(|selected| draft.is_modified(&selected.entity.body.playlist));
+    render_header(ui, msg_tx, editor, is_modified);
     if let Some(last_error) = editor.last_error() {
         ui.colored_label(ui.visuals().error_fg_color, last_error);
     }
-    render_create_playlist(ui, msg_tx, editor, draft);
+    render_create_playlist(ui, msg_tx, editor, draft, is_modified);
     ui.separator();
-    render_playlist_list(ui, msg_tx, editor);
+    render_playlist_list(ui, msg_tx, editor, is_modified);
     ui.separator();
     if let Some(selected) = editor.selected() {
         render_selected_playlist(ui, msg_tx, editor, selected, draft, track_context);
@@ -603,7 +650,7 @@ pub(super) fn render_playlist_panel(
     }
 }
 
-fn render_header(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEditor) {
+fn render_header(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEditor, is_modified: bool) {
     ui.horizontal(|ui| {
         ui.heading("Playlists");
         help_icon(
@@ -613,15 +660,17 @@ fn render_header(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEditor) {
              or right-click them to append them.\n\
              Click an entry to select it, Shift+click to select a range.\n\
              Double-click an entry to open the track editor.\n\
-             All changes are saved immediately.",
+             Changes of the title, notes, and lock need to be saved. All other changes\n\
+             are saved immediately.",
         );
         if editor.is_pending() {
             ui.spinner();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button("✖")
+                .add_enabled(!is_modified, Button::new("✖"))
                 .on_hover_text("Close the playlists.")
+                .on_disabled_hover_text(UNSAVED_CHANGES_HINT)
                 .clicked()
             {
                 msg_tx.send_action(PlaylistAction::Close);
@@ -642,12 +691,20 @@ fn render_create_playlist(
     msg_tx: &MessageSender,
     editor: &PlaylistEditor,
     draft: &mut PlaylistDraft,
+    is_modified: bool,
 ) {
     ui.horizontal(|ui| {
-        let could_create = editor.could_modify() && normalize_title(&draft.new_title).is_some();
+        // The new playlist is selected after it has been created.
+        let could_create =
+            !is_modified && editor.could_modify() && normalize_title(&draft.new_title).is_some();
         let button_response = ui
             .add_enabled(could_create, Button::new("➕ Create"))
             .on_hover_text("Create a new playlist with this title.");
+        let button_response = if is_modified {
+            button_response.on_disabled_hover_text(UNSAVED_CHANGES_HINT)
+        } else {
+            button_response
+        };
         let input_response = ui.add(
             TextEdit::singleline(&mut draft.new_title)
                 .hint_text("New playlist…")
@@ -663,7 +720,12 @@ fn render_create_playlist(
     });
 }
 
-fn render_playlist_list(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEditor) {
+fn render_playlist_list(
+    ui: &mut Ui,
+    msg_tx: &MessageSender,
+    editor: &PlaylistEditor,
+    is_modified: bool,
+) {
     let playlists = editor.playlists();
     if playlists.is_empty() {
         if editor.is_pending() {
@@ -689,7 +751,7 @@ fn render_playlist_list(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEd
                     RichText::new(&playlist.title)
                 };
                 let response = ui.add_enabled(
-                    !editor.is_pending(),
+                    !editor.is_pending() && (is_selected || !is_modified),
                     Button::selectable(is_selected, title)
                         .right_text(RichText::new(summary.entries.total_count.to_string()).weak())
                         .truncate()
@@ -697,6 +759,11 @@ fn render_playlist_list(ui: &mut Ui, msg_tx: &MessageSender, editor: &PlaylistEd
                 );
                 let response = if let Some(notes) = &playlist.notes {
                     response.on_hover_text(notes)
+                } else {
+                    response
+                };
+                let response = if is_modified && !is_selected {
+                    response.on_disabled_hover_text(UNSAVED_CHANGES_HINT)
                 } else {
                     response
                 };
@@ -763,11 +830,7 @@ fn render_playlist_properties(
             .on_hover_text("Save the title, notes, and lock of the playlist.")
             .clicked()
         {
-            msg_tx.send_action(PlaylistAction::Update {
-                title: draft.title.clone(),
-                notes: draft.notes.clone(),
-                locked: draft.locked,
-            });
+            msg_tx.send_action(draft.update_action());
         }
         if ui
             .add_enabled(could_update && is_modified, Button::new("Revert"))

@@ -155,8 +155,8 @@ impl From<TagCloudAction> for Action {
 
 /// View and edit the playlists of the collection.
 ///
-/// All modifications apply to the selected playlist and are saved immediately.
-#[derive(Debug)]
+/// All modifications apply to the selected playlist.
+#[derive(Debug, Clone)]
 pub(crate) enum PlaylistAction {
     /// Open the playlist panel and load the playlists.
     Open,
