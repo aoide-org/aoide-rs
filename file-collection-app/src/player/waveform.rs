@@ -41,6 +41,10 @@ pub struct Waveform {
 impl Waveform {
     /// Decode and analyze all samples.
     ///
+    /// All channels are filtered separately and then combined into a single mono
+    /// waveform. In contrast to a mono downmix of the samples, opposite phases do
+    /// not cancel out each other.
+    ///
     /// Returns `None` if aborted. Fails if the sample rate is too low.
     pub(super) fn analyze(
         mut source: impl Source,
@@ -143,6 +147,31 @@ mod tests {
         assert!(bass.low > 0.9 && bass.mid < 0.1 && bass.high < 0.1);
         let treble = waveform.bins[num_bins * 3 / 4].peak();
         assert!(treble.low < 0.1 && treble.mid < 0.1 && treble.high > 0.9);
+    }
+
+    #[test]
+    fn channels_are_combined_without_phase_cancellation() {
+        // 1 second each: Both channels, left channel only, opposite phases
+        let samples = (0..3 * SAMPLE_RATE)
+            .flat_map(|index| {
+                let left = if index % 100 < 50 { 0.8 } else { -0.8 };
+                let right = match index / SAMPLE_RATE {
+                    0 => left,
+                    1 => 0.0,
+                    _ => -left,
+                };
+                [left, right]
+            })
+            .collect();
+        let waveform = Waveform::analyze(stereo(samples), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(Duration::from_secs(3), waveform.duration);
+        let num_bins = waveform.bins.len();
+        for (index, expected) in [(1, 1.0), (3, std::f32::consts::FRAC_1_SQRT_2), (5, 1.0)] {
+            let energy = waveform.bins[num_bins * index / 6].all.energy;
+            assert!((energy - expected).abs() < 1e-3, "{energy} <> {expected}");
+        }
     }
 
     #[test]

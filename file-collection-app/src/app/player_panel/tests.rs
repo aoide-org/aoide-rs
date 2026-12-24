@@ -119,16 +119,21 @@ fn mesh_of_waveform() {
     for bins in [vec![], vec![bin(1.0, 0.5, 0.2, 0.1); 3]] {
         let mesh = waveform_mesh(rect, &bins, 50.0, 1.0, Color32::GRAY);
         assert!(mesh.is_valid());
-        assert_eq!(3 * 100, mesh.vertices.len());
-        assert_eq!(4 * 99, mesh.indices.len() / 3);
-        assert!(rect.contains_rect(mesh.calc_bounds()));
+        assert_eq!(2 * 100, mesh.vertices.len());
+        assert_eq!(2 * 99, mesh.indices.len() / 3);
+        let bounds = mesh.calc_bounds();
+        assert!(rect.contains_rect(bounds));
+        // Rises from the bottom, up to the full height.
+        assert_eq!(rect.bottom(), bounds.bottom());
+        let expected_height = if bins.is_empty() { 1.0 } else { rect.height() };
+        assert_eq!(expected_height, bounds.height());
     }
 }
 
 #[test]
 fn colors_of_waveform() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 40.0));
-    // The color at the center of the first column
+    // The color at the bottom of the first column
     let color = |bin, position_x, brightness| {
         waveform_mesh(rect, &[bin], position_x, brightness, Color32::GRAY).vertices[1].color
     };

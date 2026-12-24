@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Web API: The OpenAPI document is generated from the code and served at `/openapi.json`. The
   request and response schemas are derived from the JSON schemas of the corresponding types.
 - Web API: Interactive API documentation (Swagger UI) at `/swagger-ui`.
-- File collection app: Embedded player with a waveform display for playing the selected tracks.
+- File collection app: Embedded player with a mono waveform display for playing the selected tracks.
   The waveform is colored by low/mid/high (red/green/blue) frequencies.
 
 ### Changed

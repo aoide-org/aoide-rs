@@ -26,9 +26,9 @@ use super::{MessageSender, Model, ModelMode, PlayerAction, render::track_list_it
 /// Moving the playhead smoothly doesn't require the full frame rate.
 const REPAINT_INTERVAL: Duration = Duration::from_millis(50);
 
-const WAVEFORM_HEIGHT: f32 = 40.0;
+const ARTWORK_SIZE: f32 = 40.0;
 
-const ARTWORK_SIZE: f32 = WAVEFORM_HEIGHT;
+const WAVEFORM_HEIGHT: f32 = 24.0;
 
 const WAVEFORM_MIN_WIDTH: f32 = 80.0;
 
@@ -37,7 +37,7 @@ const TRACK_LABEL_MAX_WIDTH: f32 = 300.0;
 /// The horizontal distance between the columns of the waveform.
 const WAVEFORM_COLUMN_DISTANCE: f32 = 1.0;
 
-/// The opacity at the upper and lower edge, relative to the center.
+/// The opacity at the upper edge, relative to the baseline.
 const WAVEFORM_EDGE_OPACITY: f32 = 0.45;
 
 /// The opacity of the part that has already been played.
@@ -259,7 +259,7 @@ pub(super) fn render_player_panel(
     let duration = loaded.and_then(|loaded| loaded.duration);
     let waveform = loaded.and_then(|loaded| loaded.waveform.as_ref());
     ui.horizontal(|ui| {
-        ui.set_min_height(WAVEFORM_HEIGHT);
+        ui.set_min_height(ARTWORK_SIZE);
         render_transport_buttons(ui, msg_tx, playback);
         // Right-to-left: The waveform fills the remaining space.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -410,7 +410,7 @@ fn render_waveform(
     } else {
         painter.hline(
             rect.x_range(),
-            rect.center().y,
+            rect.bottom() - 0.5,
             Stroke::new(1.0, remaining_color),
         );
     }
@@ -440,7 +440,8 @@ fn render_waveform(
 
 /// A filled shape with smooth color gradients.
 ///
-/// Each column consists of 3 vertices: top, center, and bottom.
+/// The mono signal rises from the baseline at the bottom. Each column consists
+/// of 2 vertices: top and bottom.
 #[must_use]
 fn waveform_mesh(
     rect: Rect,
@@ -459,29 +460,25 @@ fn waveform_mesh(
         },
     );
     let mut mesh = Mesh::default();
-    mesh.reserve_vertices(3 * num_columns);
-    mesh.reserve_triangles(4 * num_columns);
+    mesh.reserve_vertices(2 * num_columns);
+    mesh.reserve_triangles(2 * num_columns);
     for (index, (bin, color)) in columns.iter().zip(colors).enumerate() {
         let x = rect.left() + (index as f32 + 0.5) * WAVEFORM_COLUMN_DISTANCE;
-        let half_height = (bin.all.energy * rect.height() / 2.0)
+        let height = (bin.all.energy * rect.height())
             // Display a thin line for silence.
-            .max(0.5);
+            .max(1.0);
         let mut color = color.map_or(silence_color, color_from_rgb);
         if x < position_x {
             color = color.gamma_multiply(WAVEFORM_PLAYED_OPACITY);
         }
         let edge_color = color.gamma_multiply(WAVEFORM_EDGE_OPACITY);
-        let y = rect.center().y;
         let top = mesh.vertices.len() as u32;
-        mesh.colored_vertex(Pos2::new(x, y - half_height), edge_color);
-        mesh.colored_vertex(Pos2::new(x, y), color);
-        mesh.colored_vertex(Pos2::new(x, y + half_height), edge_color);
+        mesh.colored_vertex(Pos2::new(x, rect.bottom() - height), edge_color);
+        mesh.colored_vertex(Pos2::new(x, rect.bottom()), color);
         if index > 0 {
-            // Connect both halves with the previous column.
-            for upper in [top, top + 1] {
-                mesh.add_triangle(upper - 3, upper - 2, upper);
-                mesh.add_triangle(upper - 2, upper, upper + 1);
-            }
+            // Connect with the previous column.
+            mesh.add_triangle(top - 2, top - 1, top);
+            mesh.add_triangle(top - 1, top, top + 1);
         }
     }
     mesh
