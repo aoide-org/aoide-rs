@@ -26,7 +26,12 @@ pub type DecodedTags = gigtag::DecodedTags<Facet, Label, PropName, PropValue>;
 pub(crate) const SCORE_PROP_NAME: &str = "s";
 
 fn export_valid_label(label: &aoide_core::tag::Label<'_>) -> Option<Label> {
-    (label.is_valid()).then(|| StringTyped::from_str(label.as_str()))
+    if !label.is_valid() {
+        return None;
+    }
+    let label = <Label as StringTyped>::from_str(label.as_str());
+    // The validity of gig tag labels is more restrictive, e.g. no leading slash.
+    gigtag::Label::is_valid(&label).then_some(label)
 }
 
 fn export_facet(facet_id: &FacetId) -> Facet {

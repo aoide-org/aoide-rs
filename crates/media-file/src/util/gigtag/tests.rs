@@ -385,3 +385,19 @@ fn decode_tags_should_reject_invalid_input() {
     // Valid gig tag with an unknown property that could not be imported
     assert!(decode_tags("#valid ?unknown=prop#label").is_err());
 }
+
+#[test]
+fn encode_tags_should_skip_labels_that_could_not_be_decoded() {
+    let mut tags_map = TagsMap::default();
+    for label in ["/r/techno", "valid"] {
+        tags_map.insert_one(
+            FacetKey::unfaceted(),
+            PlainTag {
+                label: aoide_core::tag::Label::clamp_from(label),
+                ..Default::default()
+            },
+        );
+    }
+    let tags = tags_map.canonicalize_into();
+    assert_eq!("#valid", encode_tags(tags.as_canonical_ref()).unwrap());
+}
