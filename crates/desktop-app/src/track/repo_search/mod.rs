@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{hash::Hash, num::NonZeroUsize, sync::Arc, time::Instant};
+use std::{collections::HashSet, hash::Hash, num::NonZeroUsize, sync::Arc, time::Instant};
 
 use discro::Publisher;
 use highway::{HighwayHash as _, HighwayHasher, Key};
@@ -9,7 +9,7 @@ use tokio::task::AbortHandle;
 
 use aoide_backend_embedded::track::search;
 use aoide_core::{
-    CollectionUid,
+    CollectionUid, TrackUid,
     track::{Entity, EntityHeader},
 };
 use aoide_core_api::{Pagination, track::search::Params};
@@ -106,6 +106,50 @@ impl FetchStateMemo {
 pub struct FetchMemo {
     pub state: FetchStateMemo,
     pub fetched_entities: Option<FetchedEntitiesMemo>,
+}
+
+/// The position in the search results for fetching more of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FetchCursor {
+    /// The number of search results that have been covered so far.
+    ///
+    /// Might differ from the number of fetched entities after entities
+    /// have been modified.
+    offset: usize,
+
+    /// Entities have been modified in the meantime.
+    ///
+    /// Modified entities might not match the filter anymore or appear at
+    /// a different position. The offset of all other entities is unreliable.
+    is_outdated: bool,
+}
+
+impl FetchCursor {
+    /// The range of search results to fetch next.
+    ///
+    /// Starts from the beginning if the offset is unreliable. Entities
+    /// that have already been fetched need to be skipped.
+    #[must_use]
+    fn next_range(self, limit: Option<NonZeroUsize>) -> FetchRange {
+        let Self {
+            offset,
+            is_outdated,
+        } = self;
+        if is_outdated {
+            FetchRange {
+                offset: 0,
+                limit: limit.map(|limit| limit.saturating_add(offset)),
+            }
+        } else {
+            FetchRange { offset, limit }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FetchRange {
+    offset: usize,
+    limit: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Default)]
@@ -278,10 +322,10 @@ impl FetchState {
         ActionEffect::Changed
     }
 
-    fn fetching_more_succeeded(&mut self, fetched_entities: Vec<Entity>, can_fetch_more: bool) {
-        let num_fetched_entities = fetched_entities.len();
-        log::debug!("Fetching more succeeded with {num_fetched_entities} newly fetched entities");
-
+    /// Append the newly fetched entities.
+    ///
+    /// Entities that have already been fetched before are skipped.
+    fn fetching_more_succeeded(&mut self, mut fetched_entities: Vec<Entity>, can_fetch_more: bool) {
         let Self::Pending {
             fetched_entities_before,
             since: _,
@@ -293,7 +337,16 @@ impl FetchState {
         debug_assert!(task.is_finished());
         let mut fetched_entities_before =
             std::mem::take(fetched_entities_before).unwrap_or_default();
-        fetched_entities_before.reserve(fetched_entities.len());
+        {
+            let fetched_uids_before: HashSet<&TrackUid> = fetched_entities_before
+                .iter()
+                .map(|fetched_entity| &fetched_entity.entity.hdr.uid)
+                .collect();
+            fetched_entities.retain(|entity| !fetched_uids_before.contains(&entity.hdr.uid));
+        }
+        let num_fetched_entities = fetched_entities.len();
+        log::debug!("Fetching more succeeded with {num_fetched_entities} newly fetched entities");
+        fetched_entities_before.reserve(num_fetched_entities);
         {
             let mut last_memo = FetchedEntitiesMemo::from_slice(&fetched_entities_before);
             fetched_entities_before.extend(fetched_entities.into_iter().map(|entity| {
@@ -433,6 +486,8 @@ pub struct State {
     default_params: Params,
     context: Context,
     fetch: FetchState,
+    /// Only applicable after entities have been fetched.
+    fetch_cursor: FetchCursor,
 }
 
 impl State {
@@ -446,6 +501,7 @@ impl State {
             default_params,
             context,
             fetch: Default::default(),
+            fetch_cursor: Default::default(),
         }
     }
 
@@ -511,6 +567,7 @@ impl State {
             default_params,
             context,
             fetch,
+            fetch_cursor: _,
         } = self;
         Memo {
             default_params: default_params.clone(),
@@ -526,6 +583,7 @@ impl State {
             default_params,
             context,
             fetch,
+            fetch_cursor: _,
         } = self;
         let Memo {
             default_params: memo_default_params,
@@ -602,6 +660,7 @@ impl State {
             default_params: _,
             context,
             fetch,
+            fetch_cursor: _,
         } = self;
         let reset_context = Default::default();
         let reset_fetch_effect = fetch.reset();
@@ -665,6 +724,7 @@ impl State {
                     since: pending_since,
                     task,
                 },
+            fetch_cursor,
         } = self
         else {
             return ActionEffect::Unchanged;
@@ -675,7 +735,7 @@ impl State {
             default_params: continuation_default_params,
             context: continuation_context,
             fetched_entities_before: continuation_fetched_entities_before_memo,
-            limit,
+            range: FetchRange { offset, limit },
         } = continuation;
         if continuation_pending_since != *pending_since
             || continuation_default_params != *default_params
@@ -691,11 +751,11 @@ impl State {
         debug_assert!(task.is_finished());
         match joined {
             JoinedTask::Completed(Ok(fetched_entities)) => {
-                let can_fetch_more = if let Some(limit) = limit {
-                    limit.get() <= fetched_entities.len()
-                } else {
-                    false
-                };
+                fetch_cursor.offset = offset + fetched_entities.len();
+                let is_limit_reached =
+                    limit.is_some_and(|limit| limit.get() <= fetched_entities.len());
+                // Entities might have been missed if others have been modified while pending.
+                let can_fetch_more = is_limit_reached || fetch_cursor.is_outdated;
                 self.fetch
                     .fetching_more_succeeded(fetched_entities, can_fetch_more);
             }
@@ -703,6 +763,8 @@ impl State {
                 self.fetch.fetching_more_failed(err.into());
             }
             JoinedTask::Cancelled => {
+                // Has been reset when spawning the task.
+                fetch_cursor.is_outdated = true;
                 self.fetch.fetching_more_cancelled();
             }
             JoinedTask::Panicked(err) => {
@@ -718,6 +780,14 @@ impl State {
     }
 
     fn replace_fetched_entity(&mut self, entity: Entity) -> ActionEffect {
+        let is_modified = !self.fetched_entities().is_some_and(|fetched_entities| {
+            fetched_entities.iter().any(|fetched_entity| {
+                fetched_entity.entity.hdr.uid == entity.hdr.uid
+                    && fetched_entity.entity.hdr.rev >= entity.hdr.rev
+            })
+        });
+        // Modified entities that have not been fetched yet are also affected.
+        self.fetch_cursor.is_outdated |= is_modified;
         self.fetch.replace_fetched_entity(entity)
     }
 
@@ -754,19 +824,26 @@ impl State {
         debug_assert_eq!(self.can_fetch_more(), Some(true));
         let pending_since = Instant::now();
 
+        if fetched_entities_before.is_none() {
+            // Start from the beginning.
+            self.fetch_cursor = Default::default();
+        }
+        let range = self.fetch_cursor.next_range(fetch_limit);
+        // Modifications are detected again while the task is pending.
+        self.fetch_cursor.is_outdated = false;
+
         let continuation = {
             let default_params = self.default_params.clone();
             let context = self.context.clone();
             let fetched_entities_before = fetched_entities_before
                 .as_deref()
                 .map(FetchedEntitiesMemo::from_slice);
-            let limit = fetch_limit;
             FetchMoreTaskContinuation {
                 pending_since,
                 default_params,
                 context,
                 fetched_entities_before,
-                limit,
+                range,
             }
         };
 
@@ -774,11 +851,9 @@ impl State {
             let env = Arc::clone(env);
             let collection_uid = collection_uid.clone();
             let params = continuation.context.params.clone();
-            let offset = continuation
-                .fetched_entities_before
-                .as_ref()
-                .map(|memo| memo.offset.try_into().expect("convertible"));
-            let limit = fetch_limit.map(|limit| limit.get().try_into().expect("convertible"));
+            let FetchRange { offset, limit } = range;
+            let offset = (offset > 0).then(|| offset.try_into().expect("convertible"));
+            let limit = limit.map(|limit| limit.get().try_into().expect("convertible"));
             let pagination = Pagination { limit, offset };
             async move { search(env.db_gatekeeper(), collection_uid, params, pagination).await }
         });
@@ -807,7 +882,7 @@ pub struct FetchMoreTaskContinuation {
     default_params: Params,
     context: Context,
     fetched_entities_before: Option<FetchedEntitiesMemo>,
-    limit: Option<NonZeroUsize>,
+    range: FetchRange,
 }
 
 pub type FetchMoreResult = aoide_backend_embedded::Result<Vec<Entity>>;
@@ -886,6 +961,10 @@ impl SharedState {
     ///
     /// Intended for updating the fetched entities after modifying an
     /// entity, i.e. without re-fetching and without changing the order.
+    ///
+    /// Must also be invoked for modified entities that have not been
+    /// fetched. Otherwise fetching more entities might skip some of them,
+    /// because the modified entity could appear at a different position.
     ///
     /// The memo of the fetched entities is not affected, i.e. consumers
     /// that maintain a copy of the fetched entities must replace the
