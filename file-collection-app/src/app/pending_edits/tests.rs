@@ -4,8 +4,7 @@
 use std::sync::mpsc;
 
 use egui::{
-    Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, ViewportEvent,
-    ViewportId, ViewportInfo,
+    Context, Event, Modifiers, Pos2, RawInput, Rect, Vec2, ViewportEvent, ViewportId, ViewportInfo,
 };
 
 use aoide::{
@@ -15,6 +14,8 @@ use aoide::{
     },
     util::clock::OffsetDateTimeMs,
 };
+
+use crate::test_util::{click_events, message_channel};
 
 use super::super::message::{Action, Message};
 use super::*;
@@ -62,8 +63,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let ctx = Context::default();
-        let (msg_tx, msg_rx) = mpsc::channel();
-        let msg_tx = MessageSender::new(ctx.clone(), msg_tx);
+        let (msg_tx, msg_rx) = message_channel(&ctx);
         Self {
             ctx,
             msg_tx,
@@ -152,20 +152,6 @@ impl Harness {
             pending_edits,
         );
     }
-}
-
-fn click_events(pos: Pos2) -> Vec<Vec<Event>> {
-    let pointer_button = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    vec![
-        vec![Event::PointerMoved(pos)],
-        vec![pointer_button(true)],
-        vec![pointer_button(false)],
-    ]
 }
 
 #[test]

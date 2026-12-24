@@ -64,6 +64,22 @@ default-features = false
 version = "0.38.1"
 default-features = false
 
+# Audio playback
+[dependencies.rodio]
+version = "0.23.0"
+default-features = false
+features = [
+  "flac",
+  "mp3",
+  "mp4",
+  "playback",
+  "symphonia-aiff",
+  "symphonia-alac",
+  "symphonia-simd",
+  "vorbis",
+  "wav",
+]
+
 # Spotify integration
 [dependencies.data-encoding]
 workspace = true

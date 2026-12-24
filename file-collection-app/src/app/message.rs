@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::sync::mpsc;
+use std::{sync::mpsc, time::Duration};
 
 use egui::Context;
 
@@ -16,6 +16,7 @@ use crate::{
         playlist::EntriesEdit,
         ui::{MultiTrackEdit, TrackListItem},
     },
+    player,
 };
 
 struct NoReceiverForMessage(Message);
@@ -104,6 +105,7 @@ pub(crate) enum Action {
     PendingEdits(PendingEditsAction),
     TagCloud(TagCloudAction),
     Playlist(PlaylistAction),
+    Player(PlayerAction),
 }
 
 /// Change the persistent settings of the track (selection) editor.
@@ -182,6 +184,29 @@ pub(crate) enum PlaylistAction {
 impl From<PlaylistAction> for Action {
     fn from(action: PlaylistAction) -> Self {
         Self::Playlist(action)
+    }
+}
+
+/// Control the audio playback.
+#[derive(Debug)]
+pub(crate) enum PlayerAction {
+    /// Replace the queue and play the given tracks one after another.
+    ///
+    /// Played in the given order, i.e. the order of selection.
+    PlayTracks(Vec<TrackUid>),
+    /// Pause or continue playing the current track.
+    TogglePlaying,
+    /// Jump to a position in the current track.
+    Seek(Duration),
+    /// Skip to the previous track in the queue.
+    Previous,
+    /// Skip to the next track in the queue.
+    Next,
+}
+
+impl From<PlayerAction> for Action {
+    fn from(action: PlayerAction) -> Self {
+        Self::Player(action)
     }
 }
 
@@ -421,10 +446,17 @@ impl From<RevertUnsynchronizedTracksAction> for LibraryAction {
 #[derive(Debug)]
 pub(crate) enum Event {
     Library(library::Event),
+    Player(player::Event),
 }
 
 impl From<library::Event> for Event {
     fn from(event: library::Event) -> Self {
         Self::Library(event)
+    }
+}
+
+impl From<player::Event> for Event {
+    fn from(event: player::Event) -> Self {
+        Self::Player(event)
     }
 }

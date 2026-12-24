@@ -21,6 +21,8 @@ pub mod fs;
 
 pub mod library;
 
+pub mod player;
+
 #[cfg(test)]
 mod test_util;
 use self::library::Library;

@@ -6,13 +6,13 @@ use std::{
     sync::mpsc,
 };
 
-use aoide::{EntityUid, TrackUid};
 use egui::{
-    CentralPanel, ColorImage, Context, Event, Id, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    TextureOptions, Vec2,
+    CentralPanel, Context, Event, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2,
 };
 
 use crate::app::{Action, LibraryAction, Message};
+
+use crate::test_util::{message_channel, new_track_list_item};
 
 use super::*;
 
@@ -117,33 +117,6 @@ fn from_json_rejects_contents_without_any_column() {
     assert_eq!(None, TrackListColumns::from_json(b"not json"));
 }
 
-fn new_item(ctx: &Context, title: &str) -> TrackListItem {
-    TrackListItem {
-        entity_uid: TrackUid::from_untyped(EntityUid::random()),
-        content_url: None,
-        is_synchronized: true,
-        artist: None,
-        title: Some(title.to_owned()),
-        album_artist: None,
-        album_title: None,
-        album_subtitle: None,
-        copyright: None,
-        advisory_rating: None,
-        grouping: None,
-        comment: None,
-        genres: Vec::new(),
-        tags: Vec::new(),
-        year: None,
-        bpm: None,
-        key: None,
-        artwork_thumbnail_texture: ctx.load_texture(
-            "",
-            ColorImage::filled([4, 4], egui::Color32::BLACK),
-            TextureOptions::LINEAR,
-        ),
-    }
-}
-
 struct Harness {
     ctx: Context,
     msg_tx: MessageSender,
@@ -160,9 +133,11 @@ struct Harness {
 impl Harness {
     fn new(columns: TrackListColumns, titles: &[&str]) -> Self {
         let ctx = Context::default();
-        let (msg_tx, msg_rx) = mpsc::channel();
-        let msg_tx = MessageSender::new(ctx.clone(), msg_tx);
-        let track_list = titles.iter().map(|title| new_item(&ctx, title)).collect();
+        let (msg_tx, msg_rx) = message_channel(&ctx);
+        let track_list = titles
+            .iter()
+            .map(|title| new_track_list_item(&ctx, title))
+            .collect();
         Self {
             ctx,
             msg_tx,
@@ -945,7 +920,7 @@ fn clicking_a_genre_opens_the_track_editor() {
 #[test]
 fn tags_are_not_editable_as_text() {
     let ctx = Context::default();
-    let mut item = new_item(&ctx, "Title");
+    let mut item = new_track_list_item(&ctx, "Title");
     item.tags = vec!["chill".to_owned(), "vocal".to_owned()];
     assert_eq!(
         Some("chill, vocal".to_owned()),
@@ -1215,19 +1190,40 @@ fn page_down_does_not_scroll_while_editing_text() {
 }
 
 #[test]
-fn playlist_track_uids_include_the_selection_only_if_clicked() {
+fn clicked_track_uids_include_the_selection_only_if_clicked() {
     let ctx = Context::default();
-    let items = ["a", "b", "c"].map(|title| new_item(&ctx, title));
+    let items = ["a", "b", "c"].map(|title| new_track_list_item(&ctx, title));
     let uid = |index: usize| items[index].entity_uid.clone();
     let selection = TrackSelection::new(vec![uid(2), uid(0)], None);
     // In the order of selection.
     assert_eq!(
         vec![uid(2), uid(0)],
-        playlist_track_uids(&items[0], Some(&selection))
+        clicked_track_uids(&items[0], Some(&selection))
     );
     assert_eq!(
         vec![uid(1)],
-        playlist_track_uids(&items[1], Some(&selection))
+        clicked_track_uids(&items[1], Some(&selection))
     );
-    assert_eq!(vec![uid(1)], playlist_track_uids(&items[1], None));
+    assert_eq!(vec![uid(1)], clicked_track_uids(&items[1], None));
+}
+
+#[test]
+fn clicking_the_artwork_plays_the_track() {
+    let columns = TrackListColumns {
+        selected: vec![TrackListColumn::Artwork, TrackListColumn::Title],
+    };
+    let mut harness = Harness::new(columns, &["first", "second"]);
+    harness.track_list[0].content_url = Some("file:///music/first.flac".parse().unwrap());
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.click(Pos2::new(16.0, FIRST_ROW_LABEL_POS.y), Modifiers::NONE);
+    let messages = harness.msg_rx.try_iter().collect::<Vec<_>>();
+    let [Message::Action(Action::Player(PlayerAction::PlayTracks(track_uids)))] =
+        messages.as_slice()
+    else {
+        panic!("unexpected messages: {messages:?}");
+    };
+    assert_eq!(
+        [harness.track_list[0].entity_uid.clone()],
+        track_uids.as_slice()
+    );
 }

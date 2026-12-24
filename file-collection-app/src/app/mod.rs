@@ -9,8 +9,9 @@ use egui::Ui;
 mod message;
 pub(crate) use self::message::{
     Action, CollectionAction, EditorSettingsAction, Event, LibraryAction, Message, MessageSender,
-    MusicDirectoryAction, PlaylistAction, TagCloudAction, TrackEditAction, TrackListColumnsAction,
-    TrackSearchAction, TrackSearchFetchedItems, TrackSelectionAction, ViewSettingsAction,
+    MusicDirectoryAction, PlayerAction, PlaylistAction, TagCloudAction, TrackEditAction,
+    TrackListColumnsAction, TrackSearchAction, TrackSearchFetchedItems, TrackSelectionAction,
+    ViewSettingsAction,
 };
 
 mod model;
@@ -33,6 +34,9 @@ pub(crate) use self::view_settings::ViewSettings;
 
 mod tag_cloud;
 pub(crate) use self::tag_cloud::TagCloud;
+
+mod player_panel;
+pub(crate) use self::player_panel::Playback;
 
 mod playlist_editor;
 pub(crate) use self::playlist_editor::PlaylistEditor;

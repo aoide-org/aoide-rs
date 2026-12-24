@@ -1,23 +1,27 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fixtures for tests on a real database with real files.
+//! Fixtures for tests on a real database with real files and for headless UI tests.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::AtomicBool, mpsc},
 };
 
+use egui::{ColorImage, Context, Event, Modifiers, PointerButton, Pos2, TextureOptions};
 use url::Url;
 
 use aoide::{
-    TrackUid, api::media::SyncMode, backend_embedded::media::predefined_import_track_config,
-    media::content::ContentPath, repo::track::ReplaceMode,
-    usecases::track::import_and_replace::Params, util::fs::DirPath,
+    EntityUid, TrackUid, api::media::SyncMode,
+    backend_embedded::media::predefined_import_track_config, media::content::ContentPath,
+    repo::track::ReplaceMode, usecases::track::import_and_replace::Params, util::fs::DirPath,
 };
 
-use crate::library::{Library, settings};
+use crate::{
+    app::{Message, MessageSender},
+    library::{Library, settings, ui::TrackListItem},
+};
 
 /// A temporary directory with a music directory and a config directory.
 ///
@@ -127,4 +131,53 @@ pub(crate) fn import_track_files(
                 .clone()
         })
         .collect()
+}
+
+/// Receive the messages that are sent while rendering.
+pub(crate) fn message_channel(ctx: &Context) -> (MessageSender, mpsc::Receiver<Message>) {
+    let (msg_tx, msg_rx) = mpsc::channel();
+    (MessageSender::new(ctx.clone(), msg_tx), msg_rx)
+}
+
+/// The events for clicking at a position, separated by frames.
+pub(crate) fn click_events(pos: Pos2) -> Vec<Vec<Event>> {
+    let pointer_button = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![
+        vec![Event::PointerMoved(pos)],
+        vec![pointer_button(true)],
+        vec![pointer_button(false)],
+    ]
+}
+
+/// A track with only a title.
+pub(crate) fn new_track_list_item(ctx: &Context, title: &str) -> TrackListItem {
+    TrackListItem {
+        entity_uid: TrackUid::from_untyped(EntityUid::random()),
+        content_url: None,
+        is_synchronized: true,
+        artist: None,
+        title: Some(title.to_owned()),
+        album_artist: None,
+        album_title: None,
+        album_subtitle: None,
+        copyright: None,
+        advisory_rating: None,
+        grouping: None,
+        comment: None,
+        genres: Vec::new(),
+        tags: Vec::new(),
+        year: None,
+        bpm: None,
+        key: None,
+        artwork_thumbnail_texture: ctx.load_texture(
+            "",
+            ColorImage::filled([4, 4], egui::Color32::BLACK),
+            TextureOptions::LINEAR,
+        ),
+    }
 }

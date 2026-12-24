@@ -19,10 +19,10 @@ use crate::{
 
 use super::{
     Action, CloseState, CollectionAction, EditorSettingsAction, Event, LibraryAction, Message,
-    MessageSender, Model, ModelMode, MusicDirSelection, MusicDirectoryAction, PlaylistAction,
-    PlaylistEditor, TagCloud, TagCloudAction, TrackEditAction, TrackEditor, TrackEditorState,
-    TrackListColumnsAction, TrackSearchAction, TrackSearchEdit, TrackSearchMode, TrackSelection,
-    TrackSelectionAction, TrackSelectionState, ViewSettingsAction,
+    MessageSender, Model, ModelMode, MusicDirSelection, MusicDirectoryAction, PlayerAction,
+    PlaylistAction, PlaylistEditor, TagCloud, TagCloudAction, TrackEditAction, TrackEditor,
+    TrackEditorState, TrackListColumnsAction, TrackSearchAction, TrackSearchEdit, TrackSearchMode,
+    TrackSelection, TrackSelectionAction, TrackSelectionState, ViewSettingsAction,
     message::{
         ExportUnsynchronizedTracksAction, MediaTrackerAction, MediaTrackerDirListAction,
         MediaTrackerSyncAction, PendingEditsAction, RevertUnsynchronizedTracksAction,
@@ -70,6 +70,7 @@ impl UpdateContext<'_> {
             Action::PendingEdits(action) => self.on_pending_edits_action(ctx, action),
             Action::TagCloud(action) => self.on_tag_cloud_action(action),
             Action::Playlist(action) => self.on_playlist_action(action),
+            Action::Player(action) => self.on_player_action(action),
         };
         if matches!(action_effect, ActionEffect::Unchanged) {
             return;
@@ -196,6 +197,32 @@ impl UpdateContext<'_> {
                 );
                 ActionEffect::Changed
             }
+        }
+    }
+
+    fn on_player_action(&mut self, action: PlayerAction) -> ActionEffect {
+        let Self { msg_tx, mdl, .. } = self;
+        let Model { mode, playback, .. } = &mut **mdl;
+        let changed = match action {
+            PlayerAction::PlayTracks(track_uids) => {
+                let track_list = match mode {
+                    Some(ModelMode::TrackSearch(TrackSearchMode { track_list, .. })) => {
+                        track_list.as_deref().unwrap_or_default()
+                    }
+                    _ => &[],
+                };
+                playback.play_tracks(msg_tx, track_list, &track_uids);
+                true
+            }
+            PlayerAction::TogglePlaying => playback.toggle_playing(),
+            PlayerAction::Seek(position) => playback.seek(position),
+            PlayerAction::Previous => playback.skip_to_previous(msg_tx),
+            PlayerAction::Next => playback.skip_to_next(msg_tx),
+        };
+        if changed {
+            ActionEffect::Changed
+        } else {
+            ActionEffect::Unchanged
         }
     }
 
@@ -788,6 +815,9 @@ impl UpdateContext<'_> {
         match event {
             Event::Library(event) => {
                 self.on_library_event(ctx, event);
+            }
+            Event::Player(event) => {
+                self.mdl.playback.on_event(ctx, self.msg_tx, event);
             }
         }
     }

@@ -1,12 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{borrow::Cow, ops::Not as _};
+use std::{
+    borrow::Cow,
+    io::{Read, Seek},
+    ops::Not as _,
+};
 
 use lofty::{
     config::ParseOptions,
     file::{AudioFile as _, FileType, TaggedFile, TaggedFileExt as _},
     picture::{MimeType, Picture, PictureType},
+    probe::Probe,
     properties::FileProperties,
     tag::{Accessor as _, ItemKey, ItemValue, MergeTag, SplitTag, Tag, TagItem, TagType},
 };
@@ -26,8 +31,9 @@ use aoide_core::{
         MediaDigest,
         artwork::{
             ApicType, Artwork, ArtworkImage, EditEmbeddedArtworkImage,
-            EditOtherEmbeddedArtworkImages, EmbeddedArtwork, RemoveEmbeddedArtworkImage,
-            ReplaceEmbeddedArtworkImage, try_ingest_embedded_artwork_image,
+            EditOtherEmbeddedArtworkImages, EmbeddedArtwork, LoadedArtworkPicture,
+            RemoveEmbeddedArtworkImage, ReplaceEmbeddedArtworkImage, load_artwork_picture,
+            try_ingest_embedded_artwork_image,
         },
         content::{AudioContentMetadata, ContentMetadata, ContentMetadataFlags},
     },
@@ -273,6 +279,27 @@ pub(crate) fn find_embedded_artwork_image(tag: &Tag) -> Option<(ApicType, &str, 
             )
         }))
         .find_map(|(apic_type, p)| Some((apic_type, p.mime_type()?.as_str(), p.data())))
+}
+
+/// Load the embedded artwork image that would be imported.
+///
+/// Returns `None` if the file does not contain any artwork.
+pub fn load_embedded_artwork_picture<R>(reader: R) -> Result<Option<LoadedArtworkPicture>>
+where
+    R: Read + Seek,
+{
+    let mut tagged_file = Probe::new(reader)
+        .options(probe_options())
+        .guess_file_type()?
+        .read()?;
+    let Some(tag) = take_primary_or_first_tag(&mut tagged_file) else {
+        return Ok(None);
+    };
+    let Some((_, media_type, image_data)) = find_embedded_artwork_image(&tag) else {
+        return Ok(None);
+    };
+    let loaded = load_artwork_picture(image_data, None, Some(media_type))?;
+    Ok(Some(loaded))
 }
 
 /// Reuse the previously imported artwork if the embedded image is unchanged.

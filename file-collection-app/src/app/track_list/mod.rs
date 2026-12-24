@@ -11,8 +11,8 @@ use std::{
 
 use egui::{
     Align, Button, Checkbox, Color32, CornerRadius, CursorIcon, DragAndDrop, FontId, Frame, Key,
-    Label, LayerId, Layout, Modifiers, OpenUrl, Order, PopupCloseBehavior, Rect, RichText,
-    ScrollArea, Sense, TextEdit, TextStyle, Ui, Vec2,
+    Label, LayerId, Layout, Modifiers, Order, PopupCloseBehavior, Rect, RichText, ScrollArea,
+    Sense, TextEdit, TextStyle, Ui, Vec2,
     containers::menu::{MenuButton, MenuConfig},
     containers::scroll_area::ScrollAreaOutput,
     load::SizedTexture,
@@ -32,7 +32,7 @@ use crate::library::{
 };
 
 use super::{
-    MessageSender, PlaylistAction, TagCloud, TagCloudAction, TrackEditAction,
+    MessageSender, PlayerAction, PlaylistAction, TagCloud, TagCloudAction, TrackEditAction,
     TrackListColumnsAction, TrackSearchAction, TrackSelection, TrackSelectionAction,
     playlist_editor::DraggedTracks,
     render::{drop_target_stroke, paint_dragged_text, track_list_item_bpm, track_list_item_label},
@@ -631,6 +631,8 @@ fn render_toolbar(ui: &mut Ui, msg_tx: &MessageSender, columns: &TrackListColumn
             ui,
             "Click text to edit it (Enter applies, Esc aborts).\n\
              Click other cells or right-click to open the track editor.\n\
+             Click the artwork to play the track.\n\
+             Right-click to play the track or all selected tracks.\n\
              Click tags to edit them with the tag cloud.\n\
              Ctrl+click to select multiple tracks, Shift+click to select a range.\n\
              Drag genres or column headers to reorder them.\n\
@@ -910,24 +912,23 @@ fn render_track_list_row(
         return;
     }
     if playlist_title.is_some() && response.drag_started() {
-        let track_uids = playlist_track_uids(item, track_selection);
+        let track_uids = clicked_track_uids(item, track_selection);
         let label = match track_uids.len() {
             1 => track_list_item_label(item),
             count => format!("{count} tracks"),
         };
         response.dnd_set_drag_payload(DraggedTracks { track_uids, label });
     }
-    if !is_edited || playlist_title.is_some() {
-        response.context_menu(|ui| {
-            if !is_edited && ui.button("Open track editor").clicked() {
-                msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
-                ui.close();
-            }
-            if let Some(playlist_title) = playlist_title {
-                render_add_to_playlist_button(ui, msg_tx, item, track_selection, playlist_title);
-            }
-        });
-    }
+    response.context_menu(|ui| {
+        if !is_edited && ui.button("Open track editor").clicked() {
+            msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
+            ui.close();
+        }
+        render_play_button(ui, msg_tx, item, track_selection);
+        if let Some(playlist_title) = playlist_title {
+            render_add_to_playlist_button(ui, msg_tx, item, track_selection, playlist_title);
+        }
+    });
     if is_cell_click_handled || !(response.clicked() || is_contents_clicked) {
         return;
     }
@@ -941,6 +942,24 @@ fn render_track_list_row(
     }
 }
 
+/// Play the clicked track or all selected tracks.
+fn render_play_button(
+    ui: &mut Ui,
+    msg_tx: &MessageSender,
+    item: &TrackListItem,
+    track_selection: Option<&TrackSelection>,
+) {
+    let track_uids = clicked_track_uids(item, track_selection);
+    let text = match track_uids.len() {
+        1 => "Play".to_owned(),
+        count => format!("Play {count} selected tracks"),
+    };
+    if ui.button(text).clicked() {
+        msg_tx.send_action(PlayerAction::PlayTracks(track_uids));
+        ui.close();
+    }
+}
+
 /// Add the clicked track or all selected tracks to the selected playlist.
 fn render_add_to_playlist_button(
     ui: &mut Ui,
@@ -949,7 +968,7 @@ fn render_add_to_playlist_button(
     track_selection: Option<&TrackSelection>,
     playlist_title: &str,
 ) {
-    let track_uids = playlist_track_uids(item, track_selection);
+    let track_uids = clicked_track_uids(item, track_selection);
     let text = match track_uids.len() {
         1 => format!("Add to playlist “{playlist_title}”"),
         count => format!("Add {count} selected tracks to playlist “{playlist_title}”"),
@@ -960,12 +979,12 @@ fn render_add_to_playlist_button(
     }
 }
 
-/// The tracks that are added to a playlist when clicking a track.
+/// The tracks that are affected when clicking or dragging a track.
 ///
-/// All selected tracks are added in the order of selection if the
+/// All selected tracks are returned in the order of selection if the
 /// clicked track is selected.
 #[must_use]
-pub(super) fn playlist_track_uids(
+pub(super) fn clicked_track_uids(
     item: &TrackListItem,
     track_selection: Option<&TrackSelection>,
 ) -> Vec<TrackUid> {
@@ -995,7 +1014,7 @@ fn render_track_list_cell(
         return false;
     }
     match column {
-        TrackListColumn::Artwork => render_artwork_cell(ui, item, ctx.row_height),
+        TrackListColumn::Artwork => render_artwork_cell(ui, msg_tx, item, ctx.row_height),
         TrackListColumn::Unsynchronized => {
             if !item.is_synchronized {
                 let text = RichText::new(UNSYNCHRONIZED_MARKER).color(ui.visuals().warn_fg_color);
@@ -1163,7 +1182,8 @@ pub(super) fn paint_bubble_with_font(
     response
 }
 
-fn render_artwork_cell(ui: &mut Ui, item: &TrackListItem, row_height: f32) {
+/// Clicking the artwork plays the track, independent of the selected tracks.
+fn render_artwork_cell(ui: &mut Ui, msg_tx: &MessageSender, item: &TrackListItem, row_height: f32) {
     debug_assert_eq!(
         item.artwork_thumbnail_texture.resolution_vec2().x,
         item.artwork_thumbnail_texture.resolution_vec2().y
@@ -1174,13 +1194,12 @@ fn render_artwork_cell(ui: &mut Ui, item: &TrackListItem, row_height: f32) {
     };
     let mut response = ui.add(Button::image(artwork_texture).frame(false));
     if let Some(content_url) = &item.content_url {
-        response = response.on_hover_text_at_pointer(content_url_display(content_url));
-        // Demo interaction handler that simply opens the content URL in a new (browser) tab.
-        if response.clicked() || response.middle_clicked() {
-            ui.open_url(OpenUrl {
-                url: content_url.to_string(),
-                new_tab: true,
-            });
+        response = response.on_hover_text_at_pointer(format!(
+            "Click to play\n{}",
+            content_url_display(content_url)
+        ));
+        if response.clicked() {
+            msg_tx.send_action(PlayerAction::PlayTracks(vec![item.entity_uid.clone()]));
         }
     }
 }

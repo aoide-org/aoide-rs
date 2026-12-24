@@ -8,7 +8,7 @@ use egui::{
     Panel, RichText, ScrollArea, TextEdit, Ui, scroll_area::ScrollSource,
 };
 
-use aoide::backend_embedded::batch::synchronize_collection_vfs;
+use aoide::{TrackUid, backend_embedded::batch::synchronize_collection_vfs};
 
 use crate::library::{
     export_unsynchronized_tracks, revert_unsynchronized_tracks,
@@ -24,7 +24,7 @@ use super::{
         PendingEditsAction, RevertUnsynchronizedTracksAction,
     },
     pending_edits::{self, DraftEdit, PendingEdits},
-    playlist_editor, track_editor, track_list, track_selection_editor, view_settings,
+    player_panel, playlist_editor, track_editor, track_list, track_selection_editor, view_settings,
 };
 
 const TRACK_EDITOR_PANEL_DEFAULT_WIDTH: f32 = 420.0;
@@ -101,6 +101,18 @@ impl RenderContext<'_> {
             render_status_bar(ui, &library);
         });
 
+        // Added before the side panels to occupy the full width of the window.
+        if player_panel::is_visible(mdl) {
+            Panel::bottom("player-panel").show(ui, |ui| {
+                player_panel::render_player_panel(
+                    ui,
+                    msg_tx,
+                    &mdl.playback,
+                    selected_track_uids(edit),
+                );
+            });
+        }
+
         // Changed by the editor panels and persisted by an action.
         let mut write_files = mdl.editor_settings.write_files;
         match edit {
@@ -176,6 +188,18 @@ impl RenderContext<'_> {
     }
 }
 
+/// The edited track or all selected tracks.
+#[must_use]
+const fn selected_track_uids(edit: Option<&TrackSearchEdit>) -> &[TrackUid] {
+    match edit {
+        Some(TrackSearchEdit::Single(track_editor)) => {
+            std::slice::from_ref(&track_editor.entity_uid)
+        }
+        Some(TrackSearchEdit::Multiple(track_selection)) => track_selection.entity_uids.as_slice(),
+        None => &[],
+    }
+}
+
 /// The side panel with the playlists, if open.
 fn render_playlist_panel(
     ui: &mut Ui,
@@ -189,13 +213,7 @@ fn render_playlist_panel(
         return;
     };
     // The edited or selected tracks could be added to the selected playlist.
-    let track_uids = match edit {
-        Some(TrackSearchEdit::Single(track_editor)) => {
-            std::slice::from_ref(&track_editor.entity_uid)
-        }
-        Some(TrackSearchEdit::Multiple(track_selection)) => track_selection.entity_uids.as_slice(),
-        None => &[],
-    };
+    let track_uids = selected_track_uids(edit);
     let track_context = playlist_editor::PlaylistTrackContext {
         track_uids,
         is_track_editor_draft_modified,

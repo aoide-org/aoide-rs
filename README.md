@@ -25,6 +25,9 @@ Populate a database from your local music files and submit search queries.
   cargo run -p aoide-file-collection-app
   ```
 
+On Linux the development files of ALSA are required for building, i.e. `libasound2-dev`
+(Debian/Ubuntu) or `alsa-lib-devel` (Fedora).
+
 The application creates one collection for each selected music directory and sets the title
 accordingly.
 
@@ -33,7 +36,13 @@ config directory of your platform. See the log messages for the file path.
 
 ### Metadata, tags, and searching
 
-Click on the artwork thumbnail for opening the file URL.
+Click on the artwork thumbnail for playing the track.
+
+#### Playing tracks
+
+Select tracks in the track list and press _▶ Selected_ in the player below the list, right-click on
+a track, or click on its artwork thumbnail. Click into the waveform to jump to another position.
+Opus files are not supported yet.
 
 #### BPM filter
 
