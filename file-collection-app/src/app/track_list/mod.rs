@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use egui::{
@@ -464,6 +465,8 @@ pub(super) struct TrackListTableState {
     widths: HashMap<TrackListColumn, f32>,
     /// The table cell that is currently edited.
     cell_edit: Option<CellEdit>,
+    /// The clicked track that is about to be opened in the track editor.
+    pending_open: Option<PendingOpen>,
     /// Selected tags while the tag cloud is open.
     tag_selection: TagSelection,
     /// The vertical scroll position of the previous frame for scrolling by pages.
@@ -535,6 +538,53 @@ impl TrackListTableState {
     }
 }
 
+/// Opening the track editor is deferred until the click could no longer
+/// become a double-click.
+///
+/// Only needed if no side panel is visible. Otherwise the panel would appear
+/// after the first click and might cover the cell below the pointer.
+#[derive(Debug)]
+struct PendingOpen {
+    entity_uid: TrackUid,
+    clicked_at: f64,
+}
+
+impl PendingOpen {
+    /// Open the track editor after the delay has elapsed.
+    fn update(
+        pending_open: &mut Option<Self>,
+        ui: &Ui,
+        msg_tx: &MessageSender,
+        interaction: &TrackListInteraction<'_>,
+    ) {
+        let Some(Self { clicked_at, .. }) = pending_open else {
+            return;
+        };
+        if !interaction.is_editable() || interaction.is_side_panel_visible() {
+            // Outdated
+            *pending_open = None;
+            return;
+        }
+        let delay = ui
+            .ctx()
+            .options(|options| options.input_options.max_double_click_delay);
+        let remaining = *clicked_at + delay - ui.input(|input| input.time);
+        if remaining > 0.0 {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(remaining));
+        } else {
+            Self::finish(pending_open, msg_tx);
+        }
+    }
+
+    /// Open the track editor immediately.
+    fn finish(pending_open: &mut Option<Self>, msg_tx: &MessageSender) {
+        if let Some(Self { entity_uid, .. }) = pending_open.take() {
+            msg_tx.send_action(TrackEditAction::Open(entity_uid));
+        }
+    }
+}
+
 /// Editing the text of a table cell.
 #[derive(Debug)]
 struct CellEdit {
@@ -546,6 +596,36 @@ struct CellEdit {
 }
 
 impl CellEdit {
+    /// Returns `None` if the column is not editable.
+    #[must_use]
+    fn new(item: &TrackListItem, column: TrackListColumn) -> Option<Self> {
+        let text = column.editable_text(item)?;
+        Some(Self {
+            entity_uid: item.entity_uid.clone(),
+            column,
+            original_text: text.clone(),
+            text,
+            is_focus_requested: false,
+        })
+    }
+
+    /// Edit the next or previous editable column of the same track.
+    #[must_use]
+    fn new_adjacent(
+        item: &TrackListItem,
+        columns: &TrackListColumns,
+        column: TrackListColumn,
+        is_backward: bool,
+    ) -> Option<Self> {
+        let index = columns.selected.iter().position(|&other| other == column)?;
+        let new = |&column: &TrackListColumn| Self::new(item, column);
+        if is_backward {
+            columns.selected[..index].iter().rev().find_map(new)
+        } else {
+            columns.selected[index + 1..].iter().find_map(new)
+        }
+    }
+
     #[must_use]
     fn is_cell(&self, item: &TrackListItem, column: TrackListColumn) -> bool {
         self.entity_uid == item.entity_uid && self.column == column
@@ -610,6 +690,12 @@ impl TrackListInteraction<'_> {
                 .track_selection
                 .is_some_and(TrackSelection::is_updating)
     }
+
+    /// Either the track editor or the editor for the selected tracks.
+    #[must_use]
+    const fn is_side_panel_visible(&self) -> bool {
+        self.edited_entity_uid.is_some() || self.track_selection.is_some()
+    }
 }
 
 /// Shared by all rows of the table.
@@ -620,6 +706,7 @@ struct RowContext<'a> {
     interaction: TrackListInteraction<'a>,
     tag_editing: Option<TagEditing<'a>>,
     cell_edit: &'a mut Option<CellEdit>,
+    pending_open: &'a mut Option<PendingOpen>,
     tag_selection: &'a mut TagSelection,
 }
 
@@ -629,12 +716,13 @@ fn render_toolbar(ui: &mut Ui, msg_tx: &MessageSender, columns: &TrackListColumn
         render_columns_menu(ui, msg_tx, columns);
         super::render::help_icon(
             ui,
-            "Click text to edit it (Enter applies, Esc aborts).\n\
-             Click other cells or right-click to open the track editor.\n\
+            "Click a track to select it and open the track editor.\n\
+             Ctrl+click to select multiple tracks, Shift+click to select a range.\n\
+             Double-click text to edit it in place (Enter applies, Esc aborts,\n\
+             Tab/Shift+Tab applies and continues with the next/previous text).\n\
+             Double-click tags to edit them with the tag cloud.\n\
              Click the artwork to play the track.\n\
              Right-click to play the track or all selected tracks.\n\
-             Click tags to edit them with the tag cloud.\n\
-             Ctrl+click to select multiple tracks, Shift+click to select a range.\n\
              Drag genres or column headers to reorder them.\n\
              Drag tracks into the selected playlist to add them.\n\
              Page Up/Down scrolls the list by pages.",
@@ -677,6 +765,7 @@ pub(super) fn render_track_list(
     // An empty list is always considered as scrolled to the end.
     let mut is_last_row_visible = total_rows == 0;
     let scroll_pages = consume_page_scroll_keys(ui);
+    PendingOpen::update(&mut table_state.pending_open, ui, msg_tx, &interaction);
     ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
         let mut table = TableBuilder::new(ui)
             .id_salt("track-list")
@@ -728,6 +817,7 @@ pub(super) fn render_track_list(
                 interaction,
                 tag_editing: tag_editing.filter(|_| is_editable),
                 cell_edit: &mut table_state.cell_edit,
+                pending_open: &mut table_state.pending_open,
                 tag_selection: &mut table_state.tag_selection,
             };
             body.rows(row_height, total_rows, |mut row| {
@@ -859,7 +949,12 @@ fn render_track_list_row(
     let is_edited = edited_entity_uid == Some(&item.entity_uid);
     let is_selected = track_selection.is_some_and(|selection| selection.contains(&item.entity_uid));
     let is_editable = ctx.interaction.is_editable();
-    row.set_selected(is_edited || is_selected);
+    // Immediate feedback, even if opening the track editor is deferred.
+    let is_pending_open = ctx
+        .pending_open
+        .as_ref()
+        .is_some_and(|pending_open| pending_open.entity_uid == item.entity_uid);
+    row.set_selected(is_edited || is_selected || is_pending_open);
     // Clicks that have been handled by a cell instead of the row.
     let mut is_cell_click_handled = false;
     // The contents of a cell might receive the click instead of the cell.
@@ -869,37 +964,39 @@ fn render_track_list_row(
         let (_, response) = row.col(|ui| {
             is_cell_contents_clicked = render_track_list_cell(ui, ctx, column, item, is_editable);
         });
-        let is_clicked_without_modifiers = (response.clicked() || is_cell_contents_clicked)
-            && response.ctx.input(|i| i.modifiers.is_none());
+        is_contents_clicked |= is_cell_contents_clicked;
+        if !is_editable || response.ctx.input(|input| !input.modifiers.is_none()) {
+            continue;
+        }
         if column == TrackListColumn::Tags {
-            if is_editable && is_clicked_without_modifiers {
+            // While the tag cloud is open a single click switches the edited track.
+            let is_open_requested = if ctx.interaction.tag_cloud.is_some() {
+                response.clicked() || is_cell_contents_clicked
+            } else {
+                response.double_clicked()
+            };
+            if is_open_requested {
                 is_cell_click_handled = true;
                 msg_tx.send_action(TagCloudAction::Open(item.entity_uid.clone()));
-            } else {
-                is_contents_clicked |= is_cell_contents_clicked;
             }
             continue;
         }
-        is_contents_clicked |= is_cell_contents_clicked;
-        if !is_editable || !response.clicked() || response.ctx.input(|i| !i.modifiers.is_none()) {
+        if !response.double_clicked() {
             continue;
         }
-        let Some(text) = column.editable_text(item) else {
+        let Some(cell_edit) = CellEdit::new(item, column) else {
             continue;
         };
         is_cell_click_handled = true;
         // The previously edited cell might have been rendered before this one.
         // Otherwise it would be discarded before noticing that it lost the focus.
-        if let Some(previous_cell_edit) = ctx.cell_edit.take() {
+        if let Some(previous_cell_edit) = ctx.cell_edit.replace(cell_edit) {
             previous_cell_edit.apply(msg_tx);
         }
-        *ctx.cell_edit = Some(CellEdit {
-            entity_uid: item.entity_uid.clone(),
-            column,
-            original_text: text.clone(),
-            text,
-            is_focus_requested: false,
-        });
+    }
+    if is_cell_click_handled {
+        // The double-click replaces the preceding click.
+        *ctx.pending_open = None;
     }
     let response = row.response();
     if is_track_editor_draft_modified {
@@ -932,13 +1029,38 @@ fn render_track_list_row(
     if is_cell_click_handled || !(response.clicked() || is_contents_clicked) {
         return;
     }
-    let modifiers = response.ctx.input(|input| input.modifiers);
+    handle_row_click(&response.ctx, ctx, item);
+}
+
+/// Select the clicked track or modify the selection, depending on the modifiers.
+fn handle_row_click(egui_ctx: &egui::Context, ctx: &mut RowContext<'_>, item: &TrackListItem) {
+    let msg_tx = ctx.msg_tx;
+    let is_edited = ctx.interaction.edited_entity_uid == Some(&item.entity_uid);
+    let is_pending_open = ctx
+        .pending_open
+        .as_ref()
+        .is_some_and(|pending_open| pending_open.entity_uid == item.entity_uid);
+    let (modifiers, clicked_at) = egui_ctx.input(|input| (input.modifiers, input.time));
+    if modifiers.shift || modifiers.command {
+        // Extend the selection starting with the track that has been clicked before.
+        PendingOpen::finish(ctx.pending_open, msg_tx);
+    }
     if modifiers.shift {
         msg_tx.send_action(TrackSelectionAction::SelectRange(item.entity_uid.clone()));
     } else if modifiers.command {
         msg_tx.send_action(TrackSelectionAction::Toggle(item.entity_uid.clone()));
-    } else if !is_edited {
-        msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
+    } else if ctx.interaction.is_side_panel_visible() || is_pending_open {
+        *ctx.pending_open = None;
+        if !is_edited {
+            msg_tx.send_action(TrackEditAction::Open(item.entity_uid.clone()));
+        }
+    } else {
+        *ctx.pending_open = Some(PendingOpen {
+            entity_uid: item.entity_uid.clone(),
+            clicked_at,
+        });
+        // Schedules the next frame.
+        egui_ctx.request_repaint();
     }
 }
 
@@ -1010,7 +1132,7 @@ fn render_track_list_cell(
         .as_ref()
         .is_some_and(|cell_edit| cell_edit.is_cell(item, column))
     {
-        render_cell_edit(ui, msg_tx, ctx.cell_edit);
+        render_cell_edit(ui, msg_tx, ctx.columns, item, ctx.cell_edit);
         return false;
     }
     match column {
@@ -1041,8 +1163,15 @@ fn render_track_list_cell(
 ///
 /// The text is applied when the text field loses the focus, i.e. by pressing
 /// enter, clicking elsewhere, or scrolling the table cell out of view.
-/// Pressing escape discards the text.
-fn render_cell_edit(ui: &mut Ui, msg_tx: &MessageSender, cell_edit: &mut Option<CellEdit>) {
+/// Pressing escape discards the text. Pressing (shift+)tab applies the text and
+/// continues with the next (previous) editable cell of the same track.
+fn render_cell_edit(
+    ui: &mut Ui,
+    msg_tx: &MessageSender,
+    columns: &TrackListColumns,
+    item: &TrackListItem,
+    cell_edit: &mut Option<CellEdit>,
+) {
     let Some(edit) = cell_edit else {
         return;
     };
@@ -1062,9 +1191,16 @@ fn render_cell_edit(ui: &mut Ui, msg_tx: &MessageSender, cell_edit: &mut Option<
         *cell_edit = None;
         return;
     }
-    if !response.has_focus()
+    let (is_tab_pressed, is_backward) =
+        ui.input(|input| (input.key_pressed(Key::Tab), input.modifiers.shift));
+    if (is_tab_pressed || !response.has_focus())
         && let Some(edit) = cell_edit.take()
     {
+        if is_tab_pressed {
+            *cell_edit = CellEdit::new_adjacent(item, columns, edit.column, is_backward);
+            // Request the focus even if the adjacent cell has already been rendered.
+            ui.ctx().request_repaint();
+        }
         edit.apply(msg_tx);
     }
 }

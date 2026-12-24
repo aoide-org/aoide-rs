@@ -125,6 +125,8 @@ struct Harness {
     table_state: RefCell<TrackListTableState>,
     track_list: Vec<TrackListItem>,
     is_draft_modified: Cell<bool>,
+    /// The track that is opened in the track editor.
+    edited_index: Option<usize>,
     tag_cloud: Option<TagCloud>,
     /// The selected playlist that tracks could be added to.
     playlist_title: Option<&'static str>,
@@ -146,6 +148,7 @@ impl Harness {
             table_state: RefCell::default(),
             track_list,
             is_draft_modified: Cell::new(false),
+            edited_index: None,
             tag_cloud: None,
             playlist_title: None,
         }
@@ -169,7 +172,9 @@ impl Harness {
                     &self.track_list,
                     could_fetch_more,
                     TrackListInteraction {
-                        edited_entity_uid: None,
+                        edited_entity_uid: self
+                            .edited_index
+                            .map(|index| &self.track_list[index].entity_uid),
                         track_selection: None,
                         is_track_editor_draft_modified: self.is_draft_modified.get(),
                         edit_error: None,
@@ -194,6 +199,20 @@ impl Harness {
         self.frame(vec![pointer_event(true)], modifiers, false);
         self.frame(vec![pointer_event(false)], modifiers, false);
         self.frame(Vec::new(), modifiers, false);
+    }
+
+    fn double_click(&self, pos: Pos2) {
+        // Must not be recognized as the third click.
+        self.wait();
+        self.click(pos, Modifiers::NONE);
+        self.click(pos, Modifiers::NONE);
+    }
+
+    /// Exceed the maximum delay between the clicks of a double-click.
+    fn wait(&self) {
+        for _ in 0..30 {
+            self.frame(Vec::new(), Modifiers::NONE, false);
+        }
     }
 
     fn drag(&self, from: Pos2, to: Pos2) {
@@ -240,20 +259,151 @@ fn title_only_harness() -> Harness {
 }
 
 #[test]
-fn clicking_on_a_non_text_cell_opens_the_track_editor() {
-    let harness = Harness::new(
-        TrackListColumns {
-            selected: vec![TrackListColumn::Year],
-        },
-        &["First", "Second", "Third"],
-    );
-    harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+fn clicking_on_a_cell_opens_the_track_editor() {
+    // Independent of whether the column is editable.
+    for column in [
+        TrackListColumn::Title,
+        TrackListColumn::Year,
+        TrackListColumn::Tags,
+    ] {
+        let harness = Harness::new(
+            TrackListColumns {
+                selected: vec![column],
+            },
+            &["First", "Second", "Third"],
+        );
+        harness.frame(Vec::new(), Modifiers::NONE, false);
+        harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+        harness.wait();
+        assert!(!harness.is_editing());
+        assert_opened(&harness, 0);
+    }
+}
+
+fn assert_opened(harness: &Harness, index: usize) {
     let actions = harness.actions();
     let [LibraryAction::TrackEdit(TrackEditAction::Open(entity_uid))] = actions.as_slice() else {
         panic!("unexpected actions: {actions:?}");
     };
-    assert_eq!(harness.track_list[0].entity_uid, *entity_uid);
+    assert_eq!(harness.track_list[index].entity_uid, *entity_uid);
+}
+
+#[test]
+fn opening_the_track_editor_is_deferred_only_without_a_side_panel() {
+    let mut harness = title_only_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    // The panel must not cover the cell before the second click.
+    assert!(harness.actions().is_empty());
+    harness.wait();
+    assert_opened(&harness, 0);
+
+    harness.edited_index = Some(1);
+    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    assert_opened(&harness, 0);
+    harness.wait();
+    assert!(harness.actions().is_empty());
+}
+
+#[test]
+fn double_clicking_a_text_cell_does_not_open_the_track_editor() {
+    let harness = title_only_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.double_click(FIRST_ROW_LABEL_POS);
+    harness.wait();
+    assert!(harness.is_editing());
+    assert!(harness.actions().is_empty());
+}
+
+#[test]
+fn clicking_another_row_after_editing_applies_the_text_and_selects_the_track() {
+    let harness = title_only_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.double_click(FIRST_ROW_LABEL_POS);
+    harness.type_text("!");
+    harness.click(
+        FIRST_ROW_LABEL_POS + Vec2::new(0.0, ROW_HEIGHT),
+        Modifiers::NONE,
+    );
+    assert!(!harness.is_editing());
+    assert_single_edit(&harness, 0, title_fields("First!"));
+    harness.wait();
+    assert_opened(&harness, 1);
+}
+
+#[test]
+fn extending_the_selection_right_after_a_click_includes_the_clicked_track() {
+    let harness = title_only_harness();
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.click(
+        FIRST_ROW_LABEL_POS + Vec2::new(0.0, ROW_HEIGHT),
+        Modifiers::COMMAND,
+    );
+    harness.wait();
+    let actions = harness.actions();
+    let [
+        LibraryAction::TrackEdit(TrackEditAction::Open(opened)),
+        LibraryAction::TrackSelection(TrackSelectionAction::Toggle(toggled)),
+    ] = actions.as_slice()
+    else {
+        panic!("unexpected actions: {actions:?}");
+    };
+    assert_eq!(harness.track_list[0].entity_uid, *opened);
+    assert_eq!(harness.track_list[1].entity_uid, *toggled);
+}
+
+#[test]
+fn tab_applies_the_text_and_edits_the_adjacent_text_cell() {
+    let harness = Harness::new(
+        TrackListColumns {
+            // The column in between is not editable.
+            selected: vec![
+                TrackListColumn::Title,
+                TrackListColumn::Year,
+                TrackListColumn::Artist,
+            ],
+        },
+        &["First"],
+    );
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    let edited_column = || {
+        let table_state = harness.table_state.borrow();
+        table_state.cell_edit.as_ref().map(|edit| edit.column)
+    };
+    harness.double_click(FIRST_ROW_LABEL_POS);
+    harness.type_text("!");
+    harness.press_key(Key::Tab);
+    assert_eq!(Some(TrackListColumn::Artist), edited_column());
+    assert_single_edit(&harness, 0, title_fields("First!"));
+
+    // The adjacent cell has received the focus.
+    harness.type_text("Artist");
+    let shift_tab = Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    harness.frame(vec![shift_tab], Modifiers::SHIFT, false);
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    harness.frame(Vec::new(), Modifiers::NONE, false);
+    assert_eq!(Some(TrackListColumn::Title), edited_column());
+    assert_single_edit(
+        &harness,
+        0,
+        MultiTrackFields {
+            artist: Some("Artist".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    // Finish after the last editable cell.
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::Tab);
+    assert_eq!(None, edited_column());
+    assert!(harness.actions().is_empty());
 }
 
 /// A harness with an optional selected playlist that tracks could be dragged into.
@@ -315,6 +465,7 @@ fn rows_are_not_dragged_without_a_playlist() {
 fn clicking_on_a_row_still_opens_the_track_editor_with_a_playlist() {
     let harness = playlist_harness(vec![TrackListColumn::Year], Some("Playlist"));
     harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.wait();
     let actions = harness.actions();
     let [LibraryAction::TrackEdit(TrackEditAction::Open(entity_uid))] = actions.as_slice() else {
         panic!("unexpected actions: {actions:?}");
@@ -457,7 +608,7 @@ fn rows_remain_clickable_if_the_columns_exceed_the_available_width() {
         &["First"],
     );
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(Pos2::new(900.0, FIRST_ROW_LABEL_POS.y), Modifiers::NONE);
+    harness.double_click(Pos2::new(900.0, FIRST_ROW_LABEL_POS.y));
     // A text column.
     assert!(harness.is_editing());
 }
@@ -695,10 +846,10 @@ fn title_fields(title: &str) -> MultiTrackFields {
 }
 
 #[test]
-fn clicking_into_a_text_cell_starts_editing_and_enter_applies() {
+fn double_clicking_a_text_cell_starts_editing_and_enter_applies() {
     let harness = title_only_harness();
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     assert!(harness.is_editing());
     assert!(harness.msg_rx.try_iter().next().is_none());
     harness.type_text("!");
@@ -711,13 +862,13 @@ fn clicking_into_a_text_cell_starts_editing_and_enter_applies() {
 fn escape_aborts_editing() {
     let harness = title_only_harness();
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     harness.type_text("!");
     harness.press_key(egui::Key::Escape);
     assert!(!harness.is_editing());
     assert_eq!(0, harness.msg_rx.try_iter().count());
     // The text is not resurrected when editing the cell again.
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     harness.press_key(egui::Key::Enter);
     assert_eq!(0, harness.msg_rx.try_iter().count());
 }
@@ -726,7 +877,7 @@ fn escape_aborts_editing() {
 fn unmodified_text_is_not_applied() {
     let harness = title_only_harness();
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     harness.press_key(egui::Key::Enter);
     assert!(!harness.is_editing());
     assert_eq!(0, harness.msg_rx.try_iter().count());
@@ -736,7 +887,7 @@ fn unmodified_text_is_not_applied() {
 fn clicking_elsewhere_applies_the_text() {
     let harness = title_only_harness();
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     harness.type_text("!");
     // The empty space below the table.
     harness.click(Pos2::new(300.0, 400.0), Modifiers::NONE);
@@ -745,7 +896,7 @@ fn clicking_elsewhere_applies_the_text() {
 }
 
 #[test]
-fn clicking_into_another_cell_applies_the_text_and_edits_that_cell() {
+fn double_clicking_another_cell_applies_the_text_and_edits_that_cell() {
     let row_height = 19.0;
     for (from_y, to_y, from_index, to_index) in [
         (
@@ -764,9 +915,9 @@ fn clicking_into_another_cell_applies_the_text_and_edits_that_cell() {
     ] {
         let harness = title_only_harness();
         harness.frame(Vec::new(), Modifiers::NONE, false);
-        harness.click(Pos2::new(20.0, from_y), Modifiers::NONE);
+        harness.double_click(Pos2::new(20.0, from_y));
         harness.type_text("!");
-        harness.click(Pos2::new(20.0, to_y), Modifiers::NONE);
+        harness.double_click(Pos2::new(20.0, to_y));
         let expected_title = format!(
             "{title}!",
             title = harness.track_list[from_index].title.as_deref().unwrap()
@@ -786,7 +937,7 @@ fn text_cells_are_not_editable_with_a_modified_track_editor_draft() {
     let harness = title_only_harness();
     harness.is_draft_modified.set(true);
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     assert!(!harness.is_editing());
     assert_eq!(0, harness.msg_rx.try_iter().count());
 }
@@ -809,7 +960,7 @@ fn multiple_values_open_the_track_editor_instead_of_editing_the_cell() {
     );
     harness.track_list[0].comment = Some("One\nTwo".to_owned());
     harness.frame(Vec::new(), Modifiers::NONE, false);
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     assert!(!harness.is_editing());
     let actions = harness.actions();
     assert!(
@@ -907,6 +1058,7 @@ fn genres_are_not_movable_with_a_modified_track_editor_draft() {
 fn clicking_a_genre_opens_the_track_editor() {
     let harness = genres_harness();
     harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.wait();
     let actions = harness.actions();
     assert!(
         matches!(
@@ -987,10 +1139,10 @@ fn assert_single_tags_edit(harness: &Harness, index: usize, add: &[&str], remove
 }
 
 #[test]
-fn clicking_tags_opens_the_tag_cloud() {
+fn double_clicking_tags_opens_the_tag_cloud() {
     for pos in [FIRST_ROW_LABEL_POS, Pos2::new(300.0, FIRST_ROW_LABEL_POS.y)] {
         let harness = tags_harness(false);
-        harness.click(pos, Modifiers::NONE);
+        harness.double_click(pos);
         let actions = harness.all_actions();
         let [Action::TagCloud(TagCloudAction::Open(entity_uid))] = actions.as_slice() else {
             panic!("unexpected actions: {actions:?}");
@@ -1181,7 +1333,7 @@ fn page_down_does_not_scroll_while_editing_text() {
     let harness = many_tracks_harness();
     harness.frame(Vec::new(), Modifiers::NONE, false);
     // Start editing the title of the first track.
-    harness.click(FIRST_ROW_LABEL_POS, Modifiers::NONE);
+    harness.double_click(FIRST_ROW_LABEL_POS);
     assert!(harness.table_state.borrow().cell_edit.is_some());
     assert!(harness.ctx.egui_wants_keyboard_input());
 
