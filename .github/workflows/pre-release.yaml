@@ -133,7 +133,7 @@ jobs:
 
       - name: Generate artifact checksums
         run: >-
-          for file in ${{ matrix.build_package }}-*/${{ matrix.build_package }}-*;
+          for file in aoide-websrv-*/aoide-websrv-*;
           do
             openssl dgst -sha256 -r "$file" | awk '{print $1}' > "${file}.sha256";
           done
@@ -142,10 +142,12 @@ jobs:
         run: cat CHANGELOG.md | tail -n +7 | head -n 25 > RELEASE_NOTES.md
 
       - name: Create release draft
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ${{ matrix.build_package }}-*/${{ matrix.build_package }}-*
-          body_path: RELEASE_NOTES.md
-          draft: true
+        run: >-
+          gh release create "${GITHUB_REF_NAME}"
+          --draft
+          --verify-tag
+          --title "${GITHUB_REF_NAME}"
+          --notes-file RELEASE_NOTES.md
+          aoide-websrv-*/aoide-websrv-*
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
