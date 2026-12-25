@@ -24,8 +24,9 @@ use aoide_core::{
         index::{Index, Indexes},
         tag::{
             FACET_ID_COMMENT, FACET_ID_DESCRIPTION, FACET_ID_GENRE, FACET_ID_GROUPING,
-            FACET_ID_ISRC, FACET_ID_MBID_RECORDING, FACET_ID_MBID_RELEASE,
-            FACET_ID_MBID_RELEASE_GROUP, FACET_ID_MBID_TRACK, FACET_ID_MOOD, FACET_ID_XID,
+            FACET_ID_ISRC, FACET_ID_MBID_ARTIST, FACET_ID_MBID_RECORDING, FACET_ID_MBID_RELEASE,
+            FACET_ID_MBID_RELEASE_ARTIST, FACET_ID_MBID_RELEASE_GROUP, FACET_ID_MBID_TRACK,
+            FACET_ID_MBID_WORK, FACET_ID_MOOD, FACET_ID_XID,
         },
         title::{Kind as TitleKind, Title},
     },
@@ -274,6 +275,16 @@ fn file_tags_map() -> TagsMap<'static> {
         FACET_ID_MBID_RELEASE_GROUP,
         plain_tag("7f8e9d0c-1b2a-4c3d-8e5f-6a7b8c9d0e1f"),
     );
+    for (facet_id, mbid) in [
+        (FACET_ID_MBID_ARTIST, "a74b1b7f-71a5-4011-9441-d0b5e4122711"),
+        (
+            FACET_ID_MBID_RELEASE_ARTIST,
+            "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
+        ),
+        (FACET_ID_MBID_WORK, "c0f8a4f4-1a68-4a52-9a4c-6f0b6e6a4b55"),
+    ] {
+        tags_map.insert_one(facet_id, plain_tag(mbid));
+    }
     tags_map
 }
 

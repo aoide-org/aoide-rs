@@ -27,7 +27,7 @@ use aoide_core::tag::FacetId;
 
 use crate::{
     Error, Result,
-    fmt::{parse_options, probe_options},
+    fmt::{export_options, probe_options},
     util::tag::FacetedTagMappingConfig,
 };
 
@@ -183,7 +183,7 @@ pub fn export_track_to_file_with_type(
 ///
 /// The file cursor must be at the beginning.
 fn edit_file<F: AudioFile>(file: &mut File, edit: impl FnOnce(&mut F) -> Result<()>) -> Result<()> {
-    let mut audio_file = F::read_from(&mut BufReader::new(&mut *file), parse_options())?;
+    let mut audio_file = F::read_from(&mut BufReader::new(&mut *file), export_options())?;
     edit(&mut audio_file)?;
     file.rewind()?;
     audio_file.save_to(file, Default::default())?;

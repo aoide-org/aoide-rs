@@ -19,8 +19,6 @@ use lofty::{
 use nonicle::{Canonical, CanonicalizeInto as _};
 use semval::prelude::*;
 
-#[cfg(feature = "gigtag")]
-use aoide_core::Tags;
 use aoide_core::{
     PlainTag, TagFacetId, TagsMap,
     audio::{
@@ -55,6 +53,8 @@ use aoide_core::{
     },
     util::{clock::DateOrDateTime, string::trimmed_non_empty_from},
 };
+#[cfg(feature = "gigtag")]
+use aoide_core::{Tags, tag::FacetedTags};
 
 use crate::{
     Error, Result,
@@ -174,32 +174,50 @@ fn file_tag_facets_without(
         .filter(move |facet_id| *facet_id != excluded_facet_id)
 }
 
+/// Encode all tags that could not be stored as native file tags as gig tags
+/// into the given facet.
 #[cfg(feature = "gigtag")]
 pub fn encode_gig_tags(
-    tags: &mut Canonical<Tags<'_>>,
-    encoded_tags: &mut Vec<PlainTag<'_>>,
+    tags: Canonical<Tags<'static>>,
     facet_id: &TagFacetId,
-) -> fmt::Result {
-    use nonicle::Canonical;
-
-    let mut remaining_tags = std::mem::take(tags).untie();
-    let facets = remaining_tags.split_off_faceted_tags(
+) -> std::result::Result<Canonical<Tags<'static>>, fmt::Error> {
+    let mut tags_map = TagsMap::from(tags.untie());
+    let mut encoded_tags = tags_map.remove(facet_id).map_or_default(|(_, tags)| tags);
+    let mut remaining_tags = tags_map.canonicalize_into().untie();
+    let mut facets = remaining_tags.split_off_faceted_tags(
         &file_tag_facets_without(facet_id),
         DEFAULT_FILE_TAG_MAPPING.len(),
     );
-    let remaining_tags = Canonical::tie(remaining_tags);
-    *tags = Canonical::tie(Tags {
+    crate::util::gigtag::export_and_encode_tags_into(
+        Canonical::tie(remaining_tags).as_canonical_ref(),
+        &mut encoded_tags,
+    )?;
+    facets.push(FacetedTags {
+        facet_id: facet_id.clone(),
+        tags: encoded_tags,
+    });
+    let tags = Tags {
         facets,
         plain: Default::default(),
-    });
-    crate::util::gigtag::export_and_encode_tags_into(
-        remaining_tags.as_canonical_ref(),
-        encoded_tags,
-    )
+    };
+    Ok(tags.canonicalize_into())
 }
 
-pub(crate) fn parse_options() -> ParseOptions {
-    ParseOptions::new().read_properties(true)
+/// Options for importing metadata from a file.
+pub(crate) fn import_options(file_type: FileType, flags: ImportTrackFlags) -> ParseOptions {
+    // Avoid reading pictures that are not imported.
+    //
+    // Exception: Without the pictures lofty considers FLAC files with only
+    // pictures but no Vorbis Comments as untagged.
+    let read_cover_art = file_type == FileType::Flac
+        || flags.contains(ImportTrackFlags::METADATA | ImportTrackFlags::METADATA_EMBEDDED_ARTWORK);
+    ParseOptions::new().read_cover_art(read_cover_art)
+}
+
+/// Options for reading the existing metadata of a file before exporting.
+pub(crate) fn export_options() -> ParseOptions {
+    // The audio properties are not needed.
+    ParseOptions::new().read_properties(false)
 }
 
 /// Options for guessing the file type with [`lofty::probe::Probe`].
@@ -319,7 +337,7 @@ where
     R: Read + Seek,
 {
     let mut tagged_file = Probe::new(reader)
-        .options(probe_options())
+        .options(probe_options().read_properties(false))
         .guess_file_type()?
         .read()?;
     let Some(tag) = take_primary_or_first_tag(&mut tagged_file) else {
@@ -871,22 +889,11 @@ pub(crate) fn import_file_tag_into_track(
     }
 
     // Remaining tags
-    // TODO: Import FACET_ID_MBID_ARTIST, FACET_ID_MBID_RELEASE_ARTIST, and
-    // FACET_ID_MBID_WORK that are only exported.
-    for (facet_id, item_key) in [
-        (FACET_ID_GENRE, ItemKey::Genre),
-        (FACET_ID_MOOD, ItemKey::Mood),
-        (FACET_ID_DESCRIPTION, ItemKey::Description),
-        (FACET_ID_ISRC, ItemKey::Isrc),
-        (FACET_ID_XID, ItemKey::AppleXid),
-        (FACET_ID_MBID_RECORDING, ItemKey::MusicBrainzRecordingId),
-        (FACET_ID_MBID_TRACK, ItemKey::MusicBrainzTrackId),
-        (FACET_ID_MBID_RELEASE, ItemKey::MusicBrainzReleaseId),
-        (
-            FACET_ID_MBID_RELEASE_GROUP,
-            ItemKey::MusicBrainzReleaseGroupId,
-        ),
-    ] {
+    for (facet_id, item_key) in DEFAULT_FILE_TAG_MAPPING {
+        if *facet_id == *FACET_ID_GROUPING || *facet_id == *FACET_ID_COMMENT {
+            // Already imported (see above).
+            continue;
+        }
         importer.import_faceted_tags_from_label_values(
             &mut tags_map,
             &config.faceted_tag_mapping,
@@ -1201,9 +1208,7 @@ pub(crate) fn export_track_to_tag(
             }
             let item_key = compatibility.primary_item_key(item_key);
             let mut tags = tags_map.remove(facet_id).map_or_default(|(_, tags)| tags);
-            if *facet_id == *FACET_ID_GENRE {
-                sort_tags_by_descending_score(&mut tags);
-            }
+            sort_tags_by_descending_score(&mut tags);
             export_faceted_tags(
                 tag,
                 item_key,
@@ -1219,6 +1224,7 @@ pub(crate) fn export_track_to_tag(
                 .find(|(file_tag_id, _)| *file_tag_id == facet_id)
             {
                 let mut tags = tags_map.remove(facet_id).map_or_default(|(_, tags)| tags);
+                sort_tags_by_descending_score(&mut tags);
                 let remaining_tags = tags_map.canonicalize_into();
                 if let Err(err) = crate::util::gigtag::export_and_encode_tags_into(
                     remaining_tags.as_canonical_ref(),

@@ -10,6 +10,7 @@ use std::{
 use bitflags::bitflags;
 use itertools::Itertools as _;
 use lofty::{
+    config::ParseOptions,
     file::{AudioFile, FileType},
     ogg::{OpusFile, VorbisFile},
     probe::Probe,
@@ -38,7 +39,7 @@ use aoide_core::{
 
 use crate::{
     Error, Result,
-    fmt::{parse_options, probe_options},
+    fmt::{import_options, probe_options},
     util::{
         db2lufs, parse_key_signature, parse_replay_gain_db, parse_year_tag,
         tag::{FacetedTagMappingConfig, TagMappingConfig},
@@ -214,45 +215,52 @@ pub fn import_into_track<R: Read + Seek>(
             track.media_source.content.r#type.clone(),
         ));
     };
+    let import_options = import_options(file_type, config.flags);
     let mut importer = Importer::new();
     match file_type {
         FileType::Aiff => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
             crate::fmt::aiff::import_file_into_track,
         )?,
         FileType::Flac => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
             crate::fmt::flac::import_file_into_track,
         )?,
         FileType::Mp4 => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
             crate::fmt::mp4::import_file_into_track,
         )?,
         FileType::Mpeg => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
             crate::fmt::mpeg::import_file_into_track,
         )?,
         FileType::Opus => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
             crate::fmt::ogg::import_file_into_track::<OpusFile>,
         )?,
         FileType::Vorbis => import_file_into_track_with(
-            probe,
+            probe.into_inner(),
+            import_options,
             &mut importer,
             config,
             track,
@@ -260,7 +268,7 @@ pub fn import_into_track<R: Read + Seek>(
         )?,
         _ => {
             // Generic fallback
-            let tagged_file = probe.read()?;
+            let tagged_file = probe.options(import_options).read()?;
             crate::fmt::import_tagged_file_into_track(&mut importer, config, tagged_file, track);
         }
     }
@@ -270,14 +278,14 @@ pub fn import_into_track<R: Read + Seek>(
 type ImportFileIntoTrackFn<F> = fn(&mut Importer, &ImportTrackConfig, F, &mut Track);
 
 fn import_file_into_track_with<R: Read + Seek, F: AudioFile>(
-    probe: Probe<R>,
+    mut reader: R,
+    import_options: ParseOptions,
     importer: &mut Importer,
     config: &ImportTrackConfig,
     track: &mut Track,
     import_file_into_track: ImportFileIntoTrackFn<F>,
 ) -> Result<()> {
-    let mut reader = probe.into_inner();
-    let audio_file = F::read_from(&mut reader, parse_options())?;
+    let audio_file = F::read_from(&mut reader, import_options)?;
     import_file_into_track(importer, config, audio_file, track);
     Ok(())
 }

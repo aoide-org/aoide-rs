@@ -19,7 +19,6 @@ workspace = true
 anyhow.workspace = true
 diesel.workspace = true
 log.workspace = true
-nonicle.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 url.workspace = true

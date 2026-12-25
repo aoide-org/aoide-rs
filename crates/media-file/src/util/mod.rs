@@ -3,11 +3,7 @@
 
 use std::{borrow::Cow, fmt, path::Path, str::FromStr};
 
-use jiff::{
-    civil::{Date, DateTime, Time},
-    fmt::rfc2822,
-    tz::TimeZone,
-};
+use jiff::{civil::DateTime, fmt::rfc2822, tz::TimeZone};
 use mime::Mime;
 use nom::{
     IResult, Parser as _,
@@ -17,7 +13,6 @@ use nom::{
     sequence::{delimited, pair, preceded, separated_pair, terminated},
 };
 use semval::prelude::*;
-use time::{PrimitiveDateTime, format_description::FormatItem};
 
 use aoide_core::{
     audio::signal::LoudnessLufs,
@@ -348,12 +343,6 @@ pub(crate) const fn key_signature_as_str(key_signature: KeySignature) -> &'stati
     key_signature.code().as_serato_str()
 }
 
-const RFC3339_WITHOUT_TZ_FORMAT: &[FormatItem<'static>] =
-    time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]");
-
-const RFC3339_WITHOUT_T_TZ_FORMAT: &[FormatItem<'static>] =
-    time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-
 pub(crate) fn parse_year_tag(value: &str) -> Option<DateOrDateTime> {
     // File tags might use 0 for unknown parts of the date.
     fn nonzero<T: Default + PartialEq>(value: T) -> Option<T> {
@@ -419,27 +408,12 @@ pub(crate) fn parse_year_tag(value: &str) -> Option<DateOrDateTime> {
     {
         return Some(date_time.into());
     }
-    if let Ok(date_time) = PrimitiveDateTime::parse(input, RFC3339_WITHOUT_TZ_FORMAT)
-        .or_else(|_| PrimitiveDateTime::parse(input, RFC3339_WITHOUT_T_TZ_FORMAT))
-    {
+    if let Ok(date_time) = DateTime::strptime("%Y-%m-%dT%H:%M:%S", input)
+        .or_else(|_| DateTime::strptime("%Y-%m-%d %H:%M:%S", input))
         // Assume UTC if time zone is missing
-        if let Ok(year) = i16::try_from(date_time.date().year()) {
-            #[expect(clippy::cast_possible_wrap)]
-            if let Ok(date) = Date::new(
-                year,
-                u8::from(date_time.date().month()) as _,
-                date_time.date().day() as _,
-            ) && let Ok(time) = Time::new(
-                date_time.hour() as _,
-                date_time.minute() as _,
-                date_time.second() as _,
-                date_time.nanosecond() as _,
-            ) {
-                let date_time = DateTime::from_parts(date, time);
-                let zoned = date_time.to_zoned(TimeZone::UTC).expect("always valid");
-                return Some(OffsetDateTimeMs::from_zoned(&zoned).into());
-            }
-        }
+        && let Ok(zoned) = date_time.to_zoned(TimeZone::UTC)
+    {
+        return Some(OffsetDateTimeMs::from_zoned(&zoned).into());
     }
     // Replace arbitrary whitespace by a single space and try again
     let recombined = input.split_whitespace().collect::<Vec<_>>().join(" ");

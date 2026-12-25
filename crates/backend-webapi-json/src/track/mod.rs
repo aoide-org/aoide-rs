@@ -1,12 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use nonicle::{Canonical, CanonicalizeInto as _};
-
-use aoide_core::{
-    tag::{FacetId, FacetedTags},
-    track::EntityUid,
-};
+use aoide_core::{tag::FacetId, track::EntityUid};
 use aoide_core_json::track::Entity;
 use aoide_media_file::fmt::encode_gig_tags;
 use aoide_repo::{RecordCollector, ReservableRecordCollector, track::RecordHeader};
@@ -93,24 +88,8 @@ impl RecordCollector for EntityCollector {
             encode_gigtags,
         } = self;
         if let Some(gigtag_facet_id) = encode_gigtags.as_ref() {
-            let mut tags = std::mem::take(&mut entity.body.track.tags).untie();
-            let mut encoded_tags = tags
-                .facets
-                .iter()
-                .enumerate()
-                .find_map(|(index, faceted_tags)| {
-                    (faceted_tags.facet_id == *gigtag_facet_id).then_some(index)
-                })
-                .map_or_default(|index| tags.facets.remove(index).tags);
-            let mut tags = Canonical::tie(tags);
-            encode_gig_tags(&mut tags, &mut encoded_tags, gigtag_facet_id).expect("no error");
-            let mut tags = tags.untie();
-            tags.facets.push(FacetedTags {
-                facet_id: gigtag_facet_id.clone(),
-                tags: encoded_tags,
-            });
-            // The appended facet might break the canonical ordering.
-            entity.body.track.tags = tags.canonicalize_into();
+            let tags = std::mem::take(&mut entity.body.track.tags);
+            entity.body.track.tags = encode_gig_tags(tags, gigtag_facet_id).expect("no error");
         }
         collected.push(entity.into());
     }

@@ -30,8 +30,6 @@ nom = "8.0.0"
 nonicle.workspace = true
 semval.workspace = true
 thiserror.workspace = true
-# TODO: Remove time dependency.
-time = { version = "0.3.55", features = ["macros", "parsing"] }
 url.workspace = true
 walkdir.workspace = true
 

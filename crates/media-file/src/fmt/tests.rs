@@ -5,11 +5,18 @@ use aoide_core::{
     media::{
         MediaDigest,
         artwork::{ApicType, Artwork, ArtworkImage, EmbeddedArtwork},
+        content::ContentLink,
     },
-    tag::{Label, PlainTag, Score},
+    tag::{Label, PlainTag, Score, TagsMap},
+    track::tag::FACET_ID_MOOD,
+    util::clock::OffsetDateTimeMs,
 };
+use lofty::tag::{ItemKey, Tag, TagType};
+use nonicle::CanonicalizeInto as _;
 
-use super::{reuse_unchanged_embedded_artwork, sort_tags_by_descending_score};
+use crate::io::import::ImportTrack;
+
+use super::{export_track_to_tag, reuse_unchanged_embedded_artwork, sort_tags_by_descending_score};
 
 fn tag(label: &'static str, score: f64) -> PlainTag<'static> {
     PlainTag {
@@ -32,6 +39,29 @@ fn sort_tags_by_descending_score_restores_the_order_and_is_stable() {
         .map(|tag| tag.label.as_ref().unwrap().as_str())
         .collect::<Vec<_>>();
     assert_eq!(vec!["House", "Disco", "Techno", "Ambient"], labels);
+}
+
+#[test]
+fn export_multiple_tags_by_descending_score() {
+    let mut track = ImportTrack::NewTrack {
+        collected_at: OffsetDateTimeMs::now_utc(),
+    }
+    .with_content(
+        ContentLink {
+            path: Default::default(),
+            rev: None,
+        },
+        "audio/flac".parse().unwrap(),
+    );
+    let mut tags_map = TagsMap::default();
+    tags_map.insert(FACET_ID_MOOD, vec![tag("Dreamy", 0.75), tag("Happy", 1.0)]);
+    track.tags = tags_map.canonicalize_into();
+    let mut file_tag = Tag::new(TagType::VorbisComments);
+    export_track_to_tag(&mut file_tag, &Default::default(), &mut track, None);
+    assert_eq!(
+        vec!["Happy", "Dreamy"],
+        file_tag.get_strings(ItemKey::Mood).collect::<Vec<_>>()
+    );
 }
 
 const IMAGE_DATA: &[u8] = b"not a real image";
