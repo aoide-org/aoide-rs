@@ -42,7 +42,6 @@ pub(crate) const TRACKS_TAG: &str = "Tracks";
 pub(crate) const PLAYLISTS_TAG: &str = "Playlists";
 pub(crate) const STORAGE_TAG: &str = "Storage";
 pub(crate) const ADMINISTRATION_TAG: &str = "Administration";
-pub(crate) const SCHEMAS_TAG: &str = "Schemas";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -67,10 +66,6 @@ pub(crate) const SCHEMAS_TAG: &str = "Schemas";
         (name = PLAYLISTS_TAG),
         (name = STORAGE_TAG),
         (name = ADMINISTRATION_TAG),
-        (
-            name = SCHEMAS_TAG,
-            description = "JSON schemas of requests and responses, generated from the server code."
-        ),
     ),
     components(responses(
         BadRequest,

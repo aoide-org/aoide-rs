@@ -17,8 +17,6 @@ mod collection;
 mod media_source;
 mod media_tracker;
 mod playlist;
-#[cfg(feature = "json-schema")]
-mod schema;
 pub(crate) mod storage;
 mod track;
 
@@ -60,7 +58,7 @@ pub(crate) fn create_router<S>(gatekeeper: Arc<Gatekeeper>) -> OpenApiRouter<S> 
         media_tracker_progress: Default::default(),
     };
 
-    let router = OpenApiRouter::new()
+    OpenApiRouter::new()
         .nest("/c", collection::router())
         .nest("/c/{collectionUid}/mt", media_tracker::collected_router())
         .nest("/c/{collectionUid}/ms", media_source::collected_router())
@@ -69,10 +67,6 @@ pub(crate) fn create_router<S>(gatekeeper: Arc<Gatekeeper>) -> OpenApiRouter<S> 
         .nest("/mt", media_tracker::router())
         .nest("/t", track::router())
         .nest("/p", playlist::router())
-        .nest("/storage", storage::router());
-
-    #[cfg(feature = "json-schema")]
-    let router = router.nest("/schema", schema::router());
-
-    router.with_state(state)
+        .nest("/storage", storage::router())
+        .with_state(state)
 }

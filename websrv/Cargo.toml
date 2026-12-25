@@ -70,10 +70,7 @@ default-features = false
 features = ["xdg-portal"]
 
 [features]
-default = ["json-schema", "launcher-ui"]
-
-# Serve the JSON schemas of selected requests and responses at /api/schema.
-json-schema = []
+default = ["launcher-ui"]
 
 # Use mimalloc instead of the default allocator.
 mimalloc = ["dep:mimalloc"]
