@@ -20,7 +20,7 @@ pub enum Kind {
     Single = 3,
 }
 
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Album {
     pub kind: Option<Kind>,
 
@@ -31,10 +31,7 @@ pub struct Album {
 
 impl Album {
     #[must_use]
-    pub fn main_title<'a, 'b>(&'a self) -> Option<&'a Title>
-    where
-        'b: 'a,
-    {
+    pub fn main_title(&self) -> Option<&Title> {
         Titles::main_title(self.titles.iter())
     }
 
@@ -45,7 +42,7 @@ impl Album {
 
     #[must_use]
     pub fn summary_artist(&self) -> Option<&Actor> {
-        Actors::summary_actor(self.actors.iter(), actor::Role::Artist)
+        self.summary_actor(actor::Role::Artist)
     }
 }
 
@@ -75,18 +72,6 @@ impl Validate for Album {
 impl IsCanonical for Album {
     fn is_canonical(&self) -> bool {
         true
-    }
-}
-
-impl PartialEq for Album {
-    fn eq(&self, other: &Album) -> bool {
-        debug_assert!(self.is_canonical());
-        let Self {
-            kind,
-            titles,
-            actors,
-        } = self;
-        kind.eq(&other.kind) && titles.eq(&other.titles) && actors.eq(&other.actors)
     }
 }
 

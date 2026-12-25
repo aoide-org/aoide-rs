@@ -180,7 +180,7 @@ fn custom_tags() -> TagsMap<'static> {
 
 fn edit_track(track: &Track) -> Track {
     let mut track = track.clone();
-    track.set_track_title("Edited title");
+    track.set_track_title("Edited title".to_owned());
     track.set_track_artist("Edited artist".to_owned());
     let mut tags_map: TagsMap<'static> = std::mem::take(&mut track.tags).untie().into();
     tags_map.insert_one(
@@ -422,7 +422,7 @@ fn revert_restores_the_written_metadata_and_removes_properties_missing_in_the_fi
         written_entity.body.track.track_title()
     );
     let mut edited_track = edit_track_completely(&written_entity.body.track);
-    edited_track.set_track_title("Not written");
+    edited_track.set_track_title("Not written".to_owned());
     let edited_entity = fixture.save_track(&written_entity, edited_track)?;
 
     let outcome = fixture.revert_track(&edited_entity)?;

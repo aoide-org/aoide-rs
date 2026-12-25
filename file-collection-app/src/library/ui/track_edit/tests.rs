@@ -35,9 +35,9 @@ fn new_track() -> Track {
         artwork: Default::default(),
     };
     let mut track = Track::new_from_media_source(media_source);
-    track.set_track_title("Title");
+    track.set_track_title("Title".to_owned());
     track.set_track_artist("Artist".to_owned());
-    track.set_album_title("Album");
+    track.set_album_title("Album".to_owned());
     track.metrics.tempo_bpm = Some(TempoBpm::new(127.5));
     let mut tags_map = TagsMap::default();
     tags_map.insert_one(
@@ -149,7 +149,9 @@ fn edit_tags() {
     );
     // The scores of genres encode their order, same as when importing them.
     let genre_score = |label| {
-        filter_faceted_tags(&edited.tags, FACET_ID_GENRE)
+        edited
+            .tags
+            .facet_tags(FACET_ID_GENRE)
             .find(|tag| tag.label.as_ref().map(TagLabel::as_str) == Some(label))
             .map(|tag| tag.score)
     };
@@ -157,7 +159,7 @@ fn edit_tags() {
     assert_eq!(Some(TagScore::new_unchecked(0.75)), genre_score("Techno"));
     // Unmodified tags are preserved, even if they have multiple labels.
     assert_eq!(draft.comment, edited_draft.comment);
-    assert_eq!(1, filter_faceted_tags(&edited.tags, FACET_ID_ISRC).count());
+    assert_eq!(1, edited.tags.facet_tags(FACET_ID_ISRC).count());
 }
 
 #[test]
@@ -233,7 +235,7 @@ fn custom_tags_delta() {
     assert_eq!("#peaktime ?s=0.5#warmup", draft.custom_tags);
     // Other tags are not affected.
     assert_eq!(TrackEditDraft::from_track(&track).comment, draft.comment);
-    assert_eq!(1, filter_faceted_tags(&edited.tags, FACET_ID_ISRC).count());
+    assert_eq!(1, edited.tags.facet_tags(FACET_ID_ISRC).count());
 
     // Applying the delta again has no effect.
     let mut edited_again = edited.clone();

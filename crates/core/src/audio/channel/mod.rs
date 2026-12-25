@@ -78,7 +78,7 @@ bitflags! {
     /// CAF channel bitmap: <https://developer.apple.com/library/archive/documentation/MusicAudio/Reference/CAFSpec/CAF_spec/CAF_spec.html#//apple_ref/doc/uid/TP40001862-CH210-BCGBHHHI>
     /// WAV default channel ordering: <https://learn.microsoft.com/en-us/previous-versions/windows/hardware/design/dn653308(v=vs.85)?redirectedfrom=MSDN#default-channel-ordering>
     /// FFmpeg: <https://ffmpeg.org/doxygen/trunk/group__channel__masks.html>
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct ChannelFlags: ChannelMask {
         /// FL
@@ -120,17 +120,7 @@ bitflags! {
     }
 }
 
-impl Default for ChannelFlags {
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
 impl ChannelFlags {
-    pub const MONO: Self = Self::FRONT_CENTER;
-
-    pub const STEREO: Self = Self::FRONT_LEFT.union(Self::FRONT_RIGHT);
-
     #[must_use]
     pub const fn channel_count(self) -> ChannelCount {
         ChannelCount(self.bits().count_ones() as NumberOfChannels)
@@ -167,7 +157,7 @@ impl Validate for ChannelFlags {
 // Channels
 ///////////////////////////////////////////////////////////////////////
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, derive_more::From)]
 pub enum Channels {
     Count(ChannelCount),
     Flags(ChannelFlags),
@@ -202,18 +192,6 @@ impl Channels {
             return Some(Self::Flags(flags));
         }
         count.map(Self::Count)
-    }
-}
-
-impl From<ChannelCount> for Channels {
-    fn from(count: ChannelCount) -> Self {
-        Self::Count(count)
-    }
-}
-
-impl From<ChannelFlags> for Channels {
-    fn from(flags: ChannelFlags) -> Self {
-        Self::Flags(flags)
     }
 }
 

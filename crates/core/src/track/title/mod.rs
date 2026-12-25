@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{cmp::Ordering, iter::once};
+use std::cmp::Ordering;
 
 use nonicle::{CanonicalOrd, Canonicalize, IsCanonical};
 use semval::prelude::*;
@@ -94,8 +94,6 @@ pub enum TitlesInvalidity {
 
 pub const ANY_KIND_FILTER: Option<Kind> = None;
 
-pub const ANY_LANGUAGE_FILTER: Option<Option<&'static str>> = None;
-
 impl Titles {
     pub fn validate<'a, I>(titles: &I) -> ValidationResult<TitlesInvalidity>
     where
@@ -156,7 +154,7 @@ impl Titles {
     }
 
     #[must_use]
-    pub fn sort_title<'a, 'b, I>(titles: I) -> Option<&'a Title>
+    pub fn sort_title<'a, I>(titles: I) -> Option<&'a Title>
     where
         I: IntoIterator<Item = &'a Title>,
     {
@@ -164,15 +162,18 @@ impl Titles {
     }
 
     #[must_use]
-    pub fn sort_or_main_title<'a, 'b, I>(titles: I) -> Option<&'a Title>
+    pub fn sort_or_main_title<'a, I>(titles: I) -> Option<&'a Title>
     where
         I: IntoIterator<Item = &'a Title> + Clone,
     {
         Self::sort_title(titles.clone()).or_else(|| Self::main_title(titles))
     }
 
-    pub fn set_main_title(titles: &mut Vec<Title>, name: impl Into<String>) -> bool {
-        Self::set_kind_title(titles, Kind::Main, Some(name.into()))
+    /// Set, replace, or remove the main title.
+    ///
+    /// See also: [`Self::set_kind_title()`]
+    pub fn set_main_title(titles: &mut Vec<Title>, name: impl Into<Option<String>>) -> bool {
+        Self::set_kind_title(titles, Kind::Main, name.into())
     }
 
     /// Set, replace, or remove the unique title of the given kind.
@@ -196,12 +197,8 @@ impl Titles {
                 debug_assert!(titles.is_canonical());
                 return false;
             }
-            let old_titles = std::mem::take(titles);
-            let new_titles = once(Title { kind, name })
-                .chain(old_titles.into_iter().filter(|title| title.kind != kind))
-                .collect();
-            let placeholder = std::mem::replace(titles, new_titles);
-            debug_assert_eq!(placeholder, Vec::new());
+            titles.retain(|title| title.kind != kind);
+            titles.insert(0, Title { kind, name });
         } else {
             // Add
             titles.push(Title { kind, name });

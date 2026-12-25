@@ -10,18 +10,7 @@ pub fn trim_owned_in_place(owned: &mut String) {
 }
 
 pub fn trim_from_borrowed<'a>(borrowed: impl Into<&'a str>) -> Cow<'a, str> {
-    let borrowed = borrowed.into();
-    let trimmed = borrowed.trim();
-    if trimmed.is_empty() {
-        return Cow::Borrowed("");
-    }
-    if trimmed.as_bytes().first() != borrowed.as_bytes().first()
-        || trimmed.as_bytes().last() != borrowed.as_bytes().last()
-    {
-        return Cow::Borrowed(trimmed);
-    }
-    debug_assert_eq!(trimmed, borrowed);
-    Cow::Borrowed(borrowed)
+    Cow::Borrowed(borrowed.into().trim())
 }
 
 pub fn trim_from<'a>(from: impl Into<Cow<'a, str>>) -> Cow<'a, str> {

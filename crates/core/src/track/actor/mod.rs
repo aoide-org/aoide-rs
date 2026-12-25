@@ -3,11 +3,11 @@
 
 use std::cmp::Ordering;
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Anchored, Input, StartKind};
 use nonicle::{CanonicalOrd, Canonicalize, IsCanonical};
 use regex::{Regex, RegexBuilder};
 use semval::prelude::*;
-use strum::FromRepr;
+use strum::{EnumCount, EnumIter, FromRepr, IntoEnumIterator as _};
 
 use crate::util::string::is_trimmed_non_empty;
 
@@ -15,7 +15,9 @@ use crate::util::string::is_trimmed_non_empty;
 // Role
 ///////////////////////////////////////////////////////////////////////
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, FromRepr)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, FromRepr, EnumCount, EnumIter,
+)]
 #[repr(u8)]
 pub enum Role {
     #[default]
@@ -136,43 +138,52 @@ pub enum ActorsInvalidity {
 pub const ANY_ROLE_FILTER: Option<Role> = None;
 pub const ANY_RANK_FILTER: Option<Kind> = None;
 
+/// Number of actors per role.
+#[derive(Copy, Clone, Default)]
+struct ActorCounts {
+    total: usize,
+    summary: usize,
+    sorting: usize,
+}
+
 impl Actors {
     pub fn validate<'a, I>(actors: &I) -> ValidationResult<ActorsInvalidity>
     where
         I: Iterator<Item = &'a Actor> + Clone,
     {
-        // TODO (Optimization): Take a canonical slice of actors and iterate through
-        // the different roles with .group_by(|lhs, rhs| lhs.role == rhs.role)
-        // https://doc.rust-lang.org/std/primitive.slice.html#method.group_by
-        let mut at_least_one_actor = false;
         let mut context = actors
             .clone()
             .fold(ValidationContext::new(), |context, actor| {
-                at_least_one_actor = true;
                 context.validate_with(actor, ActorsInvalidity::Actor)
             });
         if context.is_valid() {
-            let mut roles: Vec<_> = actors.clone().map(|actor| actor.role).collect();
-            roles.sort_unstable();
-            roles.dedup();
-            for role in roles {
-                let mut summary_actors_iter =
-                    Self::filter_kind_role(actors.clone(), Kind::Summary, role);
-                // Exactly one summary entry exists for each role.
-                let summary_actor = summary_actors_iter.next();
-                if summary_actor.is_none() {
-                    context = context.invalidate(ActorsInvalidity::SummaryActorMissing(role));
-                } else {
-                    context = context.invalidate_if(
-                        summary_actors_iter.next().is_some(),
-                        ActorsInvalidity::SummaryActorAmbiguous(role),
-                    );
+            // Count all actors in a single pass. The discriminants of all
+            // roles are contiguous and start at 0.
+            let mut counts = [ActorCounts::default(); Role::COUNT];
+            for actor in actors.clone() {
+                let counts = &mut counts[actor.role as usize];
+                counts.total += 1;
+                match actor.kind {
+                    Kind::Summary => counts.summary += 1,
+                    Kind::Individual => (),
+                    Kind::Sorting => counts.sorting += 1,
                 }
-                // At most one sorting entry exists for each role.
-                context = context.invalidate_if(
-                    Self::filter_kind_role(actors.clone(), Kind::Sorting, role).count() > 1,
-                    ActorsInvalidity::SortActorAmbiguous(role),
-                );
+            }
+            for (role, counts) in Role::iter().zip(counts) {
+                let ActorCounts {
+                    total,
+                    summary,
+                    sorting,
+                } = counts;
+                context = context
+                    // Exactly one summary entry exists for each role.
+                    .invalidate_if(
+                        total > 0 && summary == 0,
+                        ActorsInvalidity::SummaryActorMissing(role),
+                    )
+                    .invalidate_if(summary > 1, ActorsInvalidity::SummaryActorAmbiguous(role))
+                    // At most one sorting entry exists for each role.
+                    .invalidate_if(sorting > 1, ActorsInvalidity::SortActorAmbiguous(role));
             }
         }
         context.into()
@@ -316,6 +327,8 @@ impl ActorNamesSummarySplitter {
         let protected_names = AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
             .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            // Only names at the start of the remaining input are protected.
+            .start_kind(StartKind::Anchored)
             .build(protected_names)
             .unwrap();
         Self {
@@ -324,45 +337,44 @@ impl ActorNamesSummarySplitter {
         }
     }
 
-    fn split_next<'a>(&self, mut name: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+    fn split_next<'a>(&self, mut name: &'a str) -> (&'a str, Option<&'a str>) {
         let mut skipped_leading_separator = false;
-        let () = loop {
+        let separator_match = loop {
             let name_trimmed = name.trim_start();
-            if let Some(first_match) = self.protected_names.find(name_trimmed)
-                && first_match.start() == 0
+            if let Some(first_match) = self
+                .protected_names
+                .find(Input::new(name_trimmed).anchored(Anchored::Yes))
             {
                 let (first_name, rest) = name_trimmed.split_at(first_match.end());
                 let rest = rest.trim_end();
-                let rest = if rest.is_empty() { None } else { Some(rest) };
-                return Some((first_name, rest));
+                return (first_name, (!rest.is_empty()).then_some(rest));
             }
-            if skipped_leading_separator {
-                break;
-            }
-            if let Some(separator_match) = self.name_separator_regex.find(name) {
-                debug_assert!(separator_match.end() > 0);
-                if separator_match.start() == 0 {
-                    // Skip leading separator
+            match self.name_separator_regex.find(name) {
+                Some(separator_match)
+                    if separator_match.start() == 0 && !skipped_leading_separator =>
+                {
+                    debug_assert!(separator_match.end() > 0);
+                    // Skip leading separator and try to find another
+                    // protected name after the separator
                     name = &name[separator_match.end()..];
-                    debug_assert!(!skipped_leading_separator);
                     skipped_leading_separator = true;
-                    // Try to find another protected name after the separator
-                    continue;
                 }
+                separator_match => break separator_match,
             }
-            break;
         };
-        let mut regex_split_iter = self.name_separator_regex.splitn(name, 2);
-        let first_name = regex_split_iter.next()?.trim();
-        let rest = regex_split_iter.next();
-        Some((first_name, rest))
+        if let Some(separator_match) = separator_match {
+            let first_name = name[..separator_match.start()].trim();
+            (first_name, Some(&name[separator_match.end()..]))
+        } else {
+            (name.trim(), None)
+        }
     }
 
     pub fn split_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         let mut rest = Some(name);
         std::iter::from_fn(move || {
             loop {
-                let (first_name, next_rest) = self.split_next(rest?)?;
+                let (first_name, next_rest) = self.split_next(rest?);
                 rest = next_rest;
                 if first_name.is_empty() {
                     continue;

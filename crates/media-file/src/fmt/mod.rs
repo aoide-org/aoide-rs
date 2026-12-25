@@ -19,7 +19,7 @@ use nonicle::{Canonical, CanonicalizeInto as _};
 use semval::prelude::*;
 
 #[cfg(feature = "gigtag")]
-use aoide_core::{FacetedTags, Tags};
+use aoide_core::Tags;
 use aoide_core::{
     PlainTag, TagFacetId, TagsMap,
     audio::{
@@ -1051,15 +1051,9 @@ pub(crate) fn import_file_tag_into_track(
     // Import gig tags from raw grouping tags before any other tags.
     #[cfg(feature = "gigtag")]
     if config.flags.contains(ImportTrackFlags::GIGTAGS_CGRP)
-        && let Some((facet_key, tags)) = tags_map.remove(FACET_ID_GROUPING)
+        && let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_GROUPING)
     {
-        let Some(facet_id) = facet_key.into() else {
-            unreachable!()
-        };
-        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(FacetedTags {
-            facet_id,
-            tags,
-        }));
+        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(faceted_tags));
     }
 
     // Comment tag
@@ -1073,15 +1067,9 @@ pub(crate) fn import_file_tag_into_track(
     // Import additional gig tags from the raw comment tag.
     #[cfg(feature = "gigtag")]
     if config.flags.contains(ImportTrackFlags::GIGTAGS_COMM)
-        && let Some((facet_key, tags)) = tags_map.remove(FACET_ID_COMMENT)
+        && let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_COMMENT)
     {
-        let Some(facet_id) = facet_key.into() else {
-            unreachable!()
-        };
-        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(FacetedTags {
-            facet_id,
-            tags,
-        }));
+        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(faceted_tags));
     }
 
     // Genre tags

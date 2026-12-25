@@ -70,20 +70,7 @@ impl Default for PlainTag<'_> {
 
 impl CanonicalOrd for PlainTag<'_> {
     fn canonical_cmp(&self, other: &Self) -> Ordering {
-        let Self {
-            label: lhs_label,
-            score: _,
-        } = self;
-        let Self {
-            label: rhs_label,
-            score: _,
-        } = other;
-        match (lhs_label, rhs_label) {
-            (Some(lhs_label), Some(rhs_label)) => lhs_label.cmp(rhs_label),
-            (None, Some(_)) => Ordering::Less,
-            (Some(_), None) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        }
+        self.label.cmp(&other.label)
     }
 
     fn canonical_dedup_cmp(&self, other: &Self) -> Ordering {
@@ -177,13 +164,7 @@ impl Validate for FacetedTags<'_> {
         let Self { facet_id, tags } = self;
         ValidationContext::new()
             .validate_with(facet_id, Self::Invalidity::FacetId)
-            .merge_result(
-                tags.iter()
-                    .fold(ValidationContext::new(), |ctx, next| {
-                        ctx.validate_with(next, Self::Invalidity::Tag)
-                    })
-                    .into(),
-            )
+            .validate_with(tags, Self::Invalidity::Tag)
             .into()
     }
 }
@@ -230,6 +211,17 @@ impl<'a> Tags<'a> {
             .fold(plain.len(), |sum, faceted| sum + faceted.tags.len())
     }
 
+    /// All plain tags of the given facet.
+    pub fn facet_tags<'b>(
+        &'b self,
+        facet_id: &'b FacetId,
+    ) -> impl Iterator<Item = &'b PlainTag<'a>> {
+        self.facets
+            .iter()
+            .filter(move |faceted_tags| faceted_tags.facet_id == *facet_id)
+            .flat_map(|faceted_tags| &faceted_tags.tags)
+    }
+
     pub fn split_off_faceted_tags<'b, I>(
         &mut self,
         facet_ids: &I,
@@ -239,21 +231,11 @@ impl<'a> Tags<'a> {
         I: Iterator<Item = &'b FacetId> + Clone,
     {
         let mut facets = Vec::with_capacity(facets_size_hint);
-        self.facets.retain_mut(|faceted_tags| {
-            for facet_id in facet_ids.clone() {
-                if *facet_id != faceted_tags.facet_id {
-                    continue;
-                }
-                let tombstone = FacetedTags {
-                    facet_id: FacetId::new_unchecked("".into()),
-                    tags: Default::default(),
-                };
-                let faceted_tags = std::mem::replace(faceted_tags, tombstone);
-                facets.push(faceted_tags);
-                return false;
-            }
-            true
-        });
+        facets.extend(self.facets.extract_if(.., |faceted_tags| {
+            facet_ids
+                .clone()
+                .any(|facet_id| *facet_id == faceted_tags.facet_id)
+        }));
         facets
     }
 }
@@ -309,16 +291,10 @@ fn check_for_duplicates_in_sorted_plain_tags_slice(
     plain_tags: &[PlainTag<'_>],
 ) -> Option<TagsInvalidity> {
     debug_assert!(plain_tags.is_sorted_by(|lhs, rhs| lhs.label.cmp(&rhs.label).is_le()));
-    let mut iter = plain_tags.iter();
-    if let Some(mut prev) = iter.next() {
-        for next in iter {
-            if prev.label == next.label {
-                return Some(TagsInvalidity::DuplicateLabels);
-            }
-            prev = next;
-        }
-    }
-    None
+    plain_tags
+        .array_windows()
+        .any(|[prev, next]| prev.label == next.label)
+        .then_some(TagsInvalidity::DuplicateLabels)
 }
 
 fn check_for_duplicates_in_sorted_faceted_tags_slice(
@@ -672,6 +648,14 @@ impl<'a> TagsMap<'a> {
         }
     }
 
+    /// Remove all tags of the given facet.
+    pub fn remove_faceted_tags(&mut self, facet_id: &FacetId) -> Option<FacetedTags<'a>> {
+        self.remove(facet_id).map(|(_, tags)| FacetedTags {
+            facet_id: facet_id.clone(),
+            tags,
+        })
+    }
+
     pub fn merge(&mut self, other: Self) {
         if self.is_empty() {
             // Replace the whole instance.
@@ -685,25 +669,11 @@ impl<'a> TagsMap<'a> {
     }
 
     #[must_use]
-    fn split_into_plain_and_faceted_tags(self) -> (Vec<PlainTag<'a>>, Self) {
-        let Self {
-            hash_builder,
-            mut hash_table,
-        } = self;
-        let plain_key = FacetKey::unfaceted();
-        let plain_hash = hash_builder.hash_one(&plain_key);
-        let plain_tags = hash_table
-            .find_entry(plain_hash, |(facet_key, _)| facet_key.eq(&plain_key))
-            .map(|entry| entry.remove().0.1)
-            .ok()
-            .unwrap_or_default();
-        (
-            plain_tags,
-            Self {
-                hash_builder,
-                hash_table,
-            },
-        )
+    fn split_into_plain_and_faceted_tags(mut self) -> (Vec<PlainTag<'a>>, Self) {
+        let plain_tags = self
+            .remove(&FacetKey::unfaceted())
+            .map_or_default(|(_, plain_tags)| plain_tags);
+        (plain_tags, self)
     }
 
     #[must_use]

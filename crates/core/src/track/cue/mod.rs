@@ -46,7 +46,7 @@ pub enum OutMode {
 use bitflags::bitflags;
 
 bitflags! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct CueFlags: u8 {
         /// Read-only.
         ///
@@ -63,12 +63,6 @@ impl CueFlags {
     #[must_use]
     pub const fn is_valid(self) -> bool {
         Self::all().contains(self)
-    }
-}
-
-impl Default for CueFlags {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 
@@ -116,21 +110,6 @@ pub struct Cue {
     pub color: Option<Color>,
 
     pub flags: CueFlags,
-}
-
-impl Cue {
-    #[must_use]
-    pub fn is_reverse(&self) -> bool {
-        let Self {
-            in_marker,
-            out_marker,
-            ..
-        } = self;
-        match (in_marker, out_marker) {
-            (Some(in_marker), Some(out_marker)) => in_marker.position > out_marker.position,
-            _ => false,
-        }
-    }
 }
 
 impl CanonicalOrd for Cue {

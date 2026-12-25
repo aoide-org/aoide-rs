@@ -8,6 +8,7 @@ use derive_more::{Display, Error};
 use url::Url;
 
 use super::{ContentPath, ContentPathKind};
+use crate::util::url::is_file_url;
 
 #[cfg(not(target_family = "wasm"))]
 pub mod vfs;
@@ -57,7 +58,7 @@ impl ContentPathResolver for UrlResolver {
         &self,
         content_url: &Url,
     ) -> Result<Option<ContentPath<'static>>, ResolveFromUrlError> {
-        Ok(Some(content_url.to_string().into()))
+        Ok(Some(content_url.as_str().to_owned().into()))
     }
 
     fn resolve_url_from_path(
@@ -68,8 +69,6 @@ impl ContentPathResolver for UrlResolver {
             .map_err(|_| ResolveFromPathError::InvalidPath(content_path.as_str().to_owned()))
     }
 }
-
-const FILE_URL_SCHEME: &str = "file";
 
 #[derive(Debug, Clone)]
 pub struct FileUrlResolver;
@@ -83,7 +82,7 @@ impl ContentPathResolver for FileUrlResolver {
         &self,
         content_url: &Url,
     ) -> Result<Option<ContentPath<'static>>, ResolveFromUrlError> {
-        if content_url.scheme() != FILE_URL_SCHEME {
+        if !is_file_url(content_url) {
             return Err(ResolveFromUrlError::InvalidUrl);
         }
         UrlResolver.resolve_path_from_url(content_url)
@@ -94,7 +93,7 @@ impl ContentPathResolver for FileUrlResolver {
         content_path: &ContentPath<'_>,
     ) -> Result<Url, ResolveFromPathError> {
         let content_url = UrlResolver.resolve_url_from_path(content_path)?;
-        if content_url.scheme() != FILE_URL_SCHEME {
+        if !is_file_url(&content_url) {
             return Err(ResolveFromPathError::InvalidPath(
                 content_path.as_str().to_owned(),
             ));

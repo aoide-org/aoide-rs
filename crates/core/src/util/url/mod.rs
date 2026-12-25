@@ -1,16 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{fmt, ops::Deref, str::FromStr};
+use std::str::FromStr;
 
 use ::url::Url;
-use derive_more::{Display, Error};
-
-#[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
-pub mod fs;
+use derive_more::{Deref, Display, Error, Into};
 
 /// An absolute URL that ends with a trailing path separator
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deref, Display, Into)]
 #[repr(transparent)]
 #[cfg_attr(
     feature = "serde",
@@ -107,19 +104,6 @@ impl BaseUrl {
             .map_err(BaseUrlError::Other)?;
         url.try_into()
     }
-
-    pub fn parse_lazy(s: &str) -> Result<Self, BaseUrlError> {
-        let url = Url::parse(s)
-            .map_err(Into::into)
-            .map_err(BaseUrlError::Other)?;
-        Self::try_autocomplete_from(url)
-    }
-}
-
-impl From<BaseUrl> for Url {
-    fn from(from: BaseUrl) -> Self {
-        from.0
-    }
 }
 
 impl FromStr for BaseUrl {
@@ -141,20 +125,6 @@ impl FromStr for BaseUrl {
 impl AsRef<Url> for &BaseUrl {
     fn as_ref(&self) -> &Url {
         &self.0
-    }
-}
-
-impl Deref for BaseUrl {
-    type Target = Url;
-
-    fn deref(&self) -> &Url {
-        &self.0
-    }
-}
-
-impl fmt::Display for BaseUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 

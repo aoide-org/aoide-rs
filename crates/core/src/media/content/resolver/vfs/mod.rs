@@ -1,17 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{borrow::Cow, path::PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use anyhow::anyhow;
 use url::Url;
 
-use super::{
-    ContentPath, ContentPathResolver, FILE_URL_SCHEME, ResolveFromPathError, ResolveFromUrlError,
-};
+use super::{ContentPath, ContentPathResolver, ResolveFromPathError, ResolveFromUrlError};
 use crate::{
     media::content::ContentPathKind,
-    util::url::{BaseUrl, is_valid_base_url},
+    util::url::{BaseUrl, is_file_url, is_valid_base_url},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -29,7 +30,6 @@ fn has_trailing_path_separator(path: &std::path::Path) -> Option<bool> {
         .map(|s| s.ends_with(std::path::MAIN_SEPARATOR))
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn path_to_slash(path: &std::path::Path) -> Option<std::borrow::Cow<'_, str>> {
     let slash_path = path_slash::PathExt::to_slash(path);
     debug_assert_eq!(
@@ -41,7 +41,6 @@ fn path_to_slash(path: &std::path::Path) -> Option<std::borrow::Cow<'_, str>> {
     slash_path
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl VfsResolver {
     #[must_use]
     pub const fn new() -> Self {
@@ -54,7 +53,7 @@ impl VfsResolver {
 
     #[must_use]
     pub fn is_valid_root_url(root_url: &Url) -> bool {
-        !root_url.cannot_be_a_base() && root_url.scheme() == FILE_URL_SCHEME
+        !root_url.cannot_be_a_base() && is_file_url(root_url)
     }
 
     #[must_use]
@@ -97,7 +96,7 @@ impl VfsResolver {
 
     #[must_use]
     pub fn build_file_path(&self, content_path: &ContentPath<'_>) -> PathBuf {
-        let path_suffix = path_slash::PathBufExt::from_slash(content_path.as_str());
+        let path_suffix = <Cow<'_, Path> as path_slash::CowExt>::from_slash(content_path.as_str());
         if let Some(root_file_path) = &self.root_file_path {
             let mut path_buf = PathBuf::with_capacity(
                 root_file_path.as_os_str().len() + content_path.as_str().len(),
@@ -106,12 +105,11 @@ impl VfsResolver {
             path_buf.push(path_suffix);
             path_buf
         } else {
-            path_suffix
+            path_suffix.into_owned()
         }
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl ContentPathResolver for VfsResolver {
     fn path_kind(&self) -> ContentPathKind {
         ContentPathKind::VirtualFilePath
@@ -125,7 +123,7 @@ impl ContentPathResolver for VfsResolver {
             if !content_url.as_str().starts_with(root_url.as_str()) {
                 return Ok(None);
             }
-        } else if content_url.scheme() != FILE_URL_SCHEME {
+        } else if !is_file_url(content_url) {
             return Err(ResolveFromUrlError::InvalidUrl);
         }
         match content_url.to_file_path() {
@@ -171,8 +169,7 @@ impl ContentPathResolver for VfsResolver {
 
 #[derive(Debug)]
 pub struct RemappingVfsResolver {
-    /// The canonical root URL if it differs from the path resolver.
-    root_url: Option<BaseUrl>,
+    canonical_root_url: BaseUrl,
 
     /// The root path relative to the canonical root URL.
     ///
@@ -180,6 +177,7 @@ pub struct RemappingVfsResolver {
     /// Empty for the whole tree.
     root_path: ContentPath<'static>,
 
+    /// Resolves paths relative to either the canonical or the overridden root URL.
     path_resolver: VfsResolver,
 }
 
@@ -189,44 +187,30 @@ impl RemappingVfsResolver {
         root_url: Option<&BaseUrl>,
         override_root_url: Option<BaseUrl>,
     ) -> anyhow::Result<Self> {
-        let canonical_path_resolver = VfsResolver::with_root_url(canonical_root_url);
+        let canonical_path_resolver = VfsResolver::with_root_url(canonical_root_url.clone());
         let root_path = root_url
             .map(|root_url| resolve_path_prefix_from_base_url(&canonical_path_resolver, root_url))
             .transpose()?
             .flatten()
             .unwrap_or_default();
-        let vfs_context = if override_root_url == canonical_path_resolver.root_url {
-            // Don't override
-            RemappingVfsResolver {
-                root_url: None,
-                root_path,
-                path_resolver: canonical_path_resolver,
-            }
-        } else if let Some(override_root_url) = override_root_url {
-            let override_path_resolver = VfsResolver::with_root_url(override_root_url);
-            RemappingVfsResolver {
-                root_url: canonical_path_resolver.root_url,
-                root_path,
-                path_resolver: override_path_resolver,
-            }
-        } else {
-            // Don't override
-            RemappingVfsResolver {
-                root_url: None,
-                root_path,
-                path_resolver: canonical_path_resolver,
-            }
-        };
-        Ok(vfs_context)
+        let path_resolver =
+            override_root_url.map_or(canonical_path_resolver, VfsResolver::with_root_url);
+        Ok(Self {
+            canonical_root_url,
+            root_path,
+            path_resolver,
+        })
     }
 
     #[must_use]
-    #[expect(clippy::missing_panics_doc)] // Never panics
-    pub fn canonical_root_url(&self) -> &BaseUrl {
-        self.root_url
-            .as_ref()
-            .or(self.path_resolver.root_url.as_ref())
-            .expect("Some")
+    pub const fn canonical_root_url(&self) -> &BaseUrl {
+        &self.canonical_root_url
+    }
+
+    /// Remapping is only required if both root URLs differ.
+    #[must_use]
+    fn is_remapped(&self) -> bool {
+        self.path_resolver.root_url.as_ref() != Some(&self.canonical_root_url)
     }
 
     #[must_use]
@@ -236,9 +220,9 @@ impl RemappingVfsResolver {
 
     #[must_use]
     fn remap_content_path<'a>(&self, content_path: &'a ContentPath<'a>) -> ContentPath<'a> {
-        // Remapping is only required if both root URLs differ.
-        debug_assert!(self.root_url.is_some());
-        debug_assert_ne!(self.root_url, self.path_resolver.root_url);
+        if !self.is_remapped() {
+            return content_path.to_borrowed();
+        }
         debug_assert!(
             self.root_path.is_empty() || content_path.as_str().starts_with(self.root_path.as_str())
         );
@@ -253,30 +237,24 @@ impl RemappingVfsResolver {
 
     #[must_use]
     pub fn build_file_path(&self, content_path: &ContentPath<'_>) -> std::path::PathBuf {
-        if self.root_url.is_none() {
-            self.path_resolver.build_file_path(content_path)
-        } else {
-            let remapped_content_path = self.remap_content_path(content_path);
-            self.path_resolver.build_file_path(&remapped_content_path)
-        }
+        self.path_resolver
+            .build_file_path(&self.remap_content_path(content_path))
     }
 
     #[must_use]
     pub fn canonical_resolver(&self) -> &VfsResolver {
-        debug_assert!(self.root_url.is_none());
+        debug_assert!(!self.is_remapped());
         &self.path_resolver
     }
 
     #[must_use]
-    #[expect(clippy::missing_panics_doc)] // Never panics
     pub fn dismantle(self) -> (BaseUrl, ContentPath<'static>) {
         let Self {
-            root_url,
+            canonical_root_url,
             root_path,
-            path_resolver,
+            path_resolver: _,
         } = self;
-        let root_url = root_url.or(path_resolver.root_url).expect("Some");
-        (root_url, root_path)
+        (canonical_root_url, root_path)
     }
 }
 
@@ -289,24 +267,18 @@ impl ContentPathResolver for RemappingVfsResolver {
         &self,
         content_path: &ContentPath<'_>,
     ) -> Result<url::Url, ResolveFromPathError> {
-        if self.root_url.is_none() {
-            self.path_resolver.resolve_url_from_path(content_path)
-        } else {
-            let remapped_content_path = self.remap_content_path(content_path);
-            self.path_resolver
-                .resolve_url_from_path(&remapped_content_path)
-        }
+        self.path_resolver
+            .resolve_url_from_path(&self.remap_content_path(content_path))
     }
 
     fn resolve_path_from_url(
         &self,
         url: &Url,
     ) -> Result<Option<ContentPath<'static>>, ResolveFromUrlError> {
-        if self.root_url.is_none() {
-            self.path_resolver.resolve_path_from_url(url)
-        } else {
+        if self.is_remapped() {
             unimplemented!("inverse remapping from URL to content path is not supported");
         }
+        self.path_resolver.resolve_path_from_url(url)
     }
 }
 

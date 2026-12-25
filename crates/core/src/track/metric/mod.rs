@@ -11,7 +11,7 @@ use crate::music::{
 };
 
 bitflags! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct MetricsFlags: u8 {
         const TEMPO_BPM_LOCKED      = 0b0000_0001;
         const KEY_SIGNATURE_LOCKED  = 0b0000_0010;
@@ -32,12 +32,6 @@ impl MetricsFlags {
     #[must_use]
     pub const fn is_valid(self) -> bool {
         Self::all().contains(self)
-    }
-}
-
-impl Default for MetricsFlags {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 

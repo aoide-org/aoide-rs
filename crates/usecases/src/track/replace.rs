@@ -177,7 +177,7 @@ where
     use nonicle::CanonicalizeInto as _;
 
     use aoide_core::{
-        FacetedTags, TagsMap,
+        TagsMap,
         media::content::resolver::ContentPathResolver as _,
         track::tag::{FACET_ID_COMMENT, FACET_ID_GROUPING},
     };
@@ -236,20 +236,12 @@ where
         }
         if *decode_gigtags {
             let mut tags_map: TagsMap<'static> = track.tags.untie().into();
-            if let Some((facet_key, tags)) = tags_map.remove(FACET_ID_GROUPING) {
-                let Some(facet_id) = facet_key.into() else {
-                    unreachable!();
-                };
-                let faceted_tags = FacetedTags { facet_id, tags };
+            if let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_GROUPING) {
                 let decoded_gig_tags =
                     aoide_media_file::util::gigtag::import_from_faceted_tags(faceted_tags);
                 tags_map.merge(decoded_gig_tags);
             }
-            if let Some((facet_key, tags)) = tags_map.remove(FACET_ID_COMMENT) {
-                let Some(facet_id) = facet_key.into() else {
-                    unreachable!();
-                };
-                let faceted_tags = FacetedTags { facet_id, tags };
+            if let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_COMMENT) {
                 let decoded_gig_tags =
                     aoide_media_file::util::gigtag::import_from_faceted_tags(faceted_tags);
                 tags_map.merge(decoded_gig_tags);

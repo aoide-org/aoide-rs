@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{borrow::Cow, fmt};
+use std::borrow::Cow;
 
 use bitflags::bitflags;
 use semval::prelude::*;
@@ -94,12 +94,6 @@ impl<'a> ContentPath<'a> {
     #[must_use]
     pub fn is_directory(&self) -> bool {
         self.is_empty() || self.0.ends_with(Self::SEPARATOR)
-    }
-
-    #[must_use]
-    pub fn parse_lazy(input: &'a str) -> Self {
-        let without_leading_slashes = input.trim_start_matches(Self::SEPARATOR);
-        Self(without_leading_slashes.into())
     }
 }
 
@@ -293,7 +287,19 @@ pub type ContentRevisionSignedValue = i64;
 /// Example: For local files the duration in milliseconds since Unix
 /// epoch origin at 1970-01-01T00:00:00Z of the last modification time
 /// provided by the file system is stored as the external revision number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    derive_more::Display,
+    derive_more::From,
+    derive_more::Into,
+)]
 pub struct ContentRevision(ContentRevisionValue);
 
 impl ContentRevision {
@@ -353,24 +359,6 @@ impl ContentRevision {
     }
 }
 
-impl From<ContentRevisionValue> for ContentRevision {
-    fn from(from: ContentRevisionValue) -> Self {
-        Self::new(from)
-    }
-}
-
-impl From<ContentRevision> for ContentRevisionValue {
-    fn from(from: ContentRevision) -> Self {
-        from.to_value()
-    }
-}
-
-impl fmt::Display for ContentRevision {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.to_value().fmt(f)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentLink {
     pub path: ContentPath<'static>,
@@ -380,7 +368,7 @@ pub struct ContentLink {
 bitflags! {
     /// A bitmask for controlling how and if content metadata is
     /// re-imported from the source.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct ContentMetadataFlags: u8 {
         /// Use case: Parsed from file tags which are considered inaccurate
         /// and are often imprecise.
@@ -406,11 +394,6 @@ impl ContentMetadataFlags {
     #[must_use]
     pub const fn is_valid(self) -> bool {
         Self::all().contains(self)
-    }
-
-    #[must_use]
-    pub fn is_unreliable(self) -> bool {
-        !self.intersects(Self::RELIABLE | Self::LOCKED)
     }
 
     #[must_use]
@@ -459,12 +442,6 @@ impl ContentMetadataFlags {
     }
 }
 
-impl Default for ContentMetadataFlags {
-    fn default() -> Self {
-        Self::UNRELIABLE
-    }
-}
-
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContentMetadataFlagsInvalidity;
 
@@ -481,15 +458,9 @@ impl Validate for ContentMetadataFlags {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, derive_more::From)]
 pub enum ContentMetadata {
     Audio(AudioContentMetadata),
-}
-
-impl From<AudioContentMetadata> for ContentMetadata {
-    fn from(from: AudioContentMetadata) -> Self {
-        Self::Audio(from)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

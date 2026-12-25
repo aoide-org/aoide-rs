@@ -21,7 +21,6 @@ anyhow.workspace = true
 aho-corasick.workspace = true
 bitflags.workspace = true
 blake3 = { workspace = true, features = ["traits-preview"] }
-bytes.workspace = true
 data-encoding.workspace = true
 derive_more = { workspace = true, features = [
   "as_ref",
@@ -38,7 +37,6 @@ image = { workspace = true, features = ["default-formats"] }
 jiff.workspace = true
 mime.workspace = true
 nonicle.workspace = true
-num-integer = "0.1.47"
 rand.workspace = true
 regex.workspace = true
 semval.workspace = true

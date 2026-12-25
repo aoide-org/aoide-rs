@@ -96,9 +96,9 @@ fn create_single_track_collection_with_tags(
         .id;
     let mut track = Track::new_from_media_source(media_source);
     // Track title with Unicode characters.
-    track.set_track_title("ÄäÖöÜüÉéÈè");
+    track.set_track_title("ÄäÖöÜüÉéÈè".to_owned());
     // Album title with ASCII characters.
-    track.set_album_title("AaOoUuEeEe");
+    track.set_album_title("AaOoUuEeEe".to_owned());
     let plain_tags = (1..10)
         .flat_map(|i| {
             [

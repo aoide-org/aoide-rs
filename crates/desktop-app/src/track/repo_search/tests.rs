@@ -70,7 +70,7 @@ fn next_rev(entity: &Entity) -> Entity {
     let mut entity = entity.clone();
     entity.raw.hdr = entity.raw.hdr.next_rev().unwrap();
     entity.raw.body.content_url = None;
-    entity.raw.body.track.set_track_title("Modified");
+    entity.raw.body.track.set_track_title("Modified".to_owned());
     entity
 }
 

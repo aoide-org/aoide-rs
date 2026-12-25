@@ -90,33 +90,14 @@ impl<'a> InsertableRecord<'a> {
             cues: _,
             tags: _,
         } = track;
-        let (recorded_at_yyyymmdd, recorded_at) =
-            recorded_at
-                .as_ref()
-                .map_or((None, None), |recorded_at| match recorded_at {
-                    DateOrDateTime::Date(date) => (Some(*date), None),
-                    DateOrDateTime::DateTime(dt) => {
-                        (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                    }
-                });
-        let (released_at_yyyymmdd, released_at) =
-            released_at
-                .as_ref()
-                .map_or((None, None), |released_at| match released_at {
-                    DateOrDateTime::Date(date) => (Some(*date), None),
-                    DateOrDateTime::DateTime(dt) => {
-                        (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                    }
-                });
-        let (released_orig_at_yyyymmdd, released_orig_at) = released_orig_at.as_ref().map_or(
-            (None, None),
-            |released_orig_at| match released_orig_at {
-                DateOrDateTime::Date(date) => (Some(*date), None),
-                DateOrDateTime::DateTime(dt) => {
-                    (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                }
-            },
-        );
+        let recorded_at_yyyymmdd = recorded_at.as_ref().map(YyyyMmDdDate::from);
+        let recorded_at = recorded_at.as_ref().and_then(DateOrDateTime::date_time);
+        let released_at_yyyymmdd = released_at.as_ref().map(YyyyMmDdDate::from);
+        let released_at = released_at.as_ref().and_then(DateOrDateTime::date_time);
+        let released_orig_at_yyyymmdd = released_orig_at.as_ref().map(YyyyMmDdDate::from);
+        let released_orig_at = released_orig_at
+            .as_ref()
+            .and_then(DateOrDateTime::date_time);
         let Album {
             actors: album_actors,
             titles: album_titles,
@@ -263,33 +244,14 @@ impl<'a> UpdatableRecord<'a> {
             cues: _,
             tags: _,
         } = track;
-        let (recorded_at_yyyymmdd, recorded_at) =
-            recorded_at
-                .as_ref()
-                .map_or((None, None), |recorded_at| match recorded_at {
-                    DateOrDateTime::Date(date) => (Some(*date), None),
-                    DateOrDateTime::DateTime(dt) => {
-                        (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                    }
-                });
-        let (released_at_yyyymmdd, released_at) =
-            released_at
-                .as_ref()
-                .map_or((None, None), |released_at| match released_at {
-                    DateOrDateTime::Date(date) => (Some(*date), None),
-                    DateOrDateTime::DateTime(dt) => {
-                        (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                    }
-                });
-        let (released_orig_at_yyyymmdd, released_orig_at) = released_orig_at.as_ref().map_or(
-            (None, None),
-            |released_orig_at| match released_orig_at {
-                DateOrDateTime::Date(date) => (Some(*date), None),
-                DateOrDateTime::DateTime(dt) => {
-                    (Some(YyyyMmDdDate::from_date(dt.date())), Some(dt))
-                }
-            },
-        );
+        let recorded_at_yyyymmdd = recorded_at.as_ref().map(YyyyMmDdDate::from);
+        let recorded_at = recorded_at.as_ref().and_then(DateOrDateTime::date_time);
+        let released_at_yyyymmdd = released_at.as_ref().map(YyyyMmDdDate::from);
+        let released_at = released_at.as_ref().and_then(DateOrDateTime::date_time);
+        let released_orig_at_yyyymmdd = released_orig_at.as_ref().map(YyyyMmDdDate::from);
+        let released_orig_at = released_orig_at
+            .as_ref()
+            .and_then(DateOrDateTime::date_time);
         let Album {
             actors: album_actors,
             titles: album_titles,

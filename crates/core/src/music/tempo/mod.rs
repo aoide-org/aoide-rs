@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::fmt;
-
 use semval::prelude::*;
 
 pub type TempoBpmValue = f64;
 
 /// The tempo measured in beats per minute (bpm).
-#[derive(Copy, Clone, Debug, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, PartialOrd, derive_more::Display)]
+#[display("{_0} {}", Self::UNIT_OF_MEASURE)]
 #[repr(transparent)]
 #[cfg_attr(
     feature = "serde",
@@ -61,16 +60,5 @@ impl Validate for TempoBpm {
                 Self::Invalidity::OutOfRange,
             )
             .into()
-    }
-}
-
-impl fmt::Display for TempoBpm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{value} {unit}",
-            value = self.value(),
-            unit = Self::UNIT_OF_MEASURE
-        )
     }
 }

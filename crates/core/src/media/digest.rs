@@ -1,27 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    io,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bytes::BufMut as _;
 use digest::Digest;
 
 pub fn digest_u64<D: Digest>(digest: &mut D, val: u64) {
-    let mut bytes = [0u8; 8];
-    let mut buf = &mut bytes[..];
-    buf.put_u64(val);
-    digest.update(bytes);
+    digest.update(val.to_be_bytes());
 }
 
 pub fn digest_u128<D: Digest>(digest: &mut D, val: u128) {
-    let mut bytes = [0u8; 16];
-    let mut buf = &mut bytes[..];
-    buf.put_u128(val);
-    digest.update(bytes);
+    digest.update(val.to_be_bytes());
 }
 
 pub fn digest_duration<D: Digest>(digest: &mut D, duration: Duration) {
@@ -39,15 +28,7 @@ pub fn digest_system_time<D: Digest>(digest: &mut D, system_time: SystemTime) {
 }
 
 pub fn digest_os_str<D: Digest>(digest: &mut D, os_str: &std::ffi::OsStr) {
-    if let Some(utf8_str) = os_str.to_str() {
-        digest.update(utf8_str.as_bytes());
-    } else {
-        digest.update(os_str.to_string_lossy().as_bytes());
-    }
-}
-
-pub fn digest_path<D: Digest>(digest: &mut D, path: &Path) {
-    digest_os_str(digest, path.as_os_str());
+    digest.update(os_str.to_string_lossy().as_bytes());
 }
 
 #[derive(Debug)]
@@ -56,11 +37,6 @@ pub struct MediaDigest {
 }
 
 impl MediaDigest {
-    #[must_use]
-    pub(crate) const fn digest_size() -> usize {
-        32
-    }
-
     #[must_use]
     pub const fn void() -> Self {
         Self { hasher: None }
@@ -74,20 +50,13 @@ impl MediaDigest {
     }
 
     pub fn digest_content_data(&mut self, content_data: &[u8]) -> &mut Self {
-        self.hasher
-            .as_mut()
-            .map(|hasher| hasher.update(content_data));
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(content_data);
+        }
         self
     }
 
-    pub fn digest_content_read(&mut self, content_read: impl io::Read) -> &mut Self {
-        self.hasher
-            .as_mut()
-            .map(|hasher| hasher.update_reader(content_read));
-        self
-    }
-
-    pub fn finalize_reset(&mut self) -> Option<[u8; Self::digest_size()]> {
+    pub fn finalize_reset(&mut self) -> Option<[u8; blake3::OUT_LEN]> {
         self.hasher
             .as_mut()
             .map(|hasher| hasher.finalize_reset().into())

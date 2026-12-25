@@ -319,7 +319,7 @@ fn new_synthetic_track(
         title = format!("{title} ({})", vocabulary.phrase(rng, 1, 2));
     }
     track.set_track_title(title);
-    track.set_album_title(vocabulary.album(rng));
+    track.set_album_title(vocabulary.album(rng).to_owned());
     let artist = vocabulary.artist(rng).to_owned();
     let mut actors = vec![summary_artist(&artist)];
     if rng.chance(30) {

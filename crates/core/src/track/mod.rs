@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use ::url::Url;
-use nonicle::{Canonical, CanonicalizeInto as _, IsCanonical};
+use nonicle::{Canonical, Canonicalize, CanonicalizeInto as _, IsCanonical};
 use semval::prelude::*;
 use strum::FromRepr;
 
@@ -57,16 +57,6 @@ pub enum AdvisoryRating {
 
     /// Inoffensive (Edited)
     Clean = 2,
-}
-
-impl AdvisoryRating {
-    #[must_use]
-    pub const fn is_offensive(self) -> bool {
-        match self {
-            Self::Unrated | Self::Clean => false,
-            Self::Explicit => true,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,15 +153,11 @@ impl Track {
         Titles::main_title(self.titles.as_ref()).map(|title| title.name.as_str())
     }
 
-    pub fn set_track_title(&mut self, track_title: impl Into<String>) -> bool {
-        let mut titles = std::mem::take(&mut self.titles).untie();
-        let res = Titles::set_main_title(&mut titles, track_title);
-        if res {
-            self.titles = titles.canonicalize_into();
-        } else {
-            self.titles = Canonical::tie(titles);
-        }
-        res
+    /// Set, replace, or remove the track title.
+    pub fn set_track_title(&mut self, track_title: impl Into<Option<String>>) -> bool {
+        edit_canonical(&mut self.titles, |titles| {
+            Titles::set_main_title(titles, track_title)
+        })
     }
 
     #[must_use]
@@ -184,19 +170,21 @@ impl Track {
     ///
     /// See also: [`Actors::set_summary_actor()`]
     pub fn set_track_artist(&mut self, track_artist: impl Into<Option<String>>) -> bool {
-        let mut actors = std::mem::take(&mut self.actors).untie();
-        let res = Actors::set_summary_actor(&mut actors, actor::Role::Artist, track_artist.into());
-        if res {
-            self.actors = actors.canonicalize_into();
-        } else {
-            self.actors = Canonical::tie(actors);
-        }
-        res
+        edit_canonical(&mut self.actors, |actors| {
+            Actors::set_summary_actor(actors, actor::Role::Artist, track_artist.into())
+        })
+    }
+
+    fn edit_album(&mut self, edit: impl FnOnce(&mut Album) -> bool) -> bool {
+        let mut album = std::mem::take(&mut self.album).untie();
+        let modified = edit(&mut album);
+        self.album = Canonical::tie(album);
+        modified
     }
 
     #[must_use]
     pub fn album_title(&self) -> Option<&str> {
-        Titles::main_title(self.album.titles.as_ref()).map(|title| title.name.as_str())
+        self.album.main_title().map(|title| title.name.as_str())
     }
 
     #[must_use]
@@ -207,52 +195,55 @@ impl Track {
 
     /// Set, replace, or remove the album subtitle.
     pub fn set_album_subtitle(&mut self, album_subtitle: impl Into<Option<String>>) -> bool {
-        let mut album = std::mem::take(&mut self.album).untie();
-        let mut titles = album.titles.untie();
-        let res = Titles::set_kind_title(&mut titles, title::Kind::Sub, album_subtitle.into());
-        if res {
-            album.titles = titles.canonicalize_into();
-        } else {
-            album.titles = Canonical::tie(titles);
-        }
-        self.album = Canonical::tie(album);
-        res
+        self.edit_album(|album| {
+            edit_canonical(&mut album.titles, |titles| {
+                Titles::set_kind_title(titles, title::Kind::Sub, album_subtitle.into())
+            })
+        })
     }
 
-    pub fn set_album_title(&mut self, album_title: impl Into<String>) -> bool {
-        let mut album = std::mem::take(&mut self.album).untie();
-        let mut titles = album.titles.untie();
-        let res = Titles::set_main_title(&mut titles, album_title);
-        if res {
-            album.titles = titles.canonicalize_into();
-        } else {
-            album.titles = Canonical::tie(titles);
-        }
-        self.album = Canonical::tie(album);
-        res
+    /// Set, replace, or remove the album title.
+    pub fn set_album_title(&mut self, album_title: impl Into<Option<String>>) -> bool {
+        self.edit_album(|album| {
+            edit_canonical(&mut album.titles, |titles| {
+                Titles::set_main_title(titles, album_title)
+            })
+        })
     }
 
     #[must_use]
     pub fn album_artist(&self) -> Option<&str> {
-        Actors::summary_actor(self.album.actors.iter(), actor::Role::Artist)
-            .map(|actor| actor.name.as_str())
+        self.album.summary_artist().map(|actor| actor.name.as_str())
     }
 
     /// Set, replace, or remove the album artist.
     ///
     /// See also: [`Actors::set_summary_actor()`]
     pub fn set_album_artist(&mut self, album_artist: impl Into<Option<String>>) -> bool {
-        let mut album = std::mem::take(&mut self.album).untie();
-        let mut actors = album.actors.untie();
-        let res = Actors::set_summary_actor(&mut actors, actor::Role::Artist, album_artist.into());
-        if res {
-            album.actors = actors.canonicalize_into();
-        } else {
-            album.actors = Canonical::tie(actors);
-        }
-        self.album = Canonical::tie(album);
-        res
+        self.edit_album(|album| {
+            edit_canonical(&mut album.actors, |actors| {
+                Actors::set_summary_actor(actors, actor::Role::Artist, album_artist.into())
+            })
+        })
     }
+}
+
+/// Edit the inner value and restore the canonical form afterwards.
+///
+/// The closure returns `true` if it has modified the value. Only then
+/// the value is canonicalized again.
+fn edit_canonical<T>(canonical: &mut Canonical<T>, edit: impl FnOnce(&mut T) -> bool) -> bool
+where
+    T: Canonicalize + Default + std::fmt::Debug,
+{
+    let mut inner = std::mem::take(canonical).untie();
+    let modified = edit(&mut inner);
+    *canonical = if modified {
+        inner.canonicalize_into()
+    } else {
+        Canonical::tie(inner)
+    };
+    modified
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -296,14 +287,7 @@ impl Validate for Track {
             .validate_with(self.tags.as_ref(), Self::Invalidity::Tags)
             .validate_with(&self.color, Self::Invalidity::Color)
             .validate_with(&self.metrics, Self::Invalidity::Metrics)
-            .merge_result(
-                self.cues
-                    .iter()
-                    .fold(ValidationContext::new(), |context, next| {
-                        context.validate_with(next, Self::Invalidity::Cue)
-                    })
-                    .into(),
-            );
+            .validate_with(self.cues.as_ref(), Self::Invalidity::Cue);
         if let (Some(released_orig_at), Some(released_at)) =
             (&self.released_orig_at, &self.released_at)
         {

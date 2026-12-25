@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{convert::TryFrom as _, rc::Rc};
+use std::{borrow::Cow, convert::TryFrom as _};
 
 use anyhow::anyhow;
 use derive_more::{Display, Error, From};
@@ -75,11 +75,10 @@ pub fn load_artwork_picture(
         .and_then(|media_type_hint| {
             media_type_hint
                 .parse::<Mime>()
-                .map_err(|err| {
+                .inspect_err(|err| {
                     recoverable_errors.push(anyhow::anyhow!(
                         "failed to parse MIME type from '{media_type_hint}': {err}"
                     ));
-                    err
                 })
                 // Ignore and continue
                 .ok()
@@ -119,38 +118,36 @@ fn ingest_artwork_image(
         recoverable_errors,
     } = load_artwork_picture(image_data, image_format_hint, media_type_hint)?;
     let (width, height) = picture.dimensions();
-    let width = ImageDimension::try_from(width).map_err(|_| {
-        ArtworkImageError::Other(anyhow!("unsupported image size: {width}x{height}"))
-    })?;
-    let height = ImageDimension::try_from(height).map_err(|_| {
-        ArtworkImageError::Other(anyhow!("unsupported image size: {width}x{height}"))
-    })?;
+    let (Ok(width), Ok(height)) = (
+        ImageDimension::try_from(width),
+        ImageDimension::try_from(height),
+    ) else {
+        return Err(ArtworkImageError::Other(anyhow!(
+            "unsupported image size: {width}x{height}"
+        )));
+    };
     let data_size = image_data.len() as u64;
     let image_size = ImageSize { width, height };
     let digest = image_digest
         .digest_content_data(image_data)
         .finalize_reset();
-    let picture = Rc::new(picture);
     let scaled_picture =
         if width > MAIN_COLORS_IMAGE_MAX_SIZE || height > MAIN_COLORS_IMAGE_MAX_SIZE {
-            Rc::new(picture.resize(
+            Cow::Owned(picture.resize(
                 MAIN_COLORS_IMAGE_MAX_SIZE.into(),
                 MAIN_COLORS_IMAGE_MAX_SIZE.into(),
                 image::imageops::FilterType::Lanczos3,
             ))
         } else {
-            Rc::clone(&picture)
+            Cow::Borrowed(&picture)
         };
     let color = {
-        let rgb8_image_buffer;
-        let rgb8_image_buffer = if let Some(rgb8_image_buffer) = scaled_picture.as_rgb8() {
-            rgb8_image_buffer
-        } else {
+        let rgb8_image_buffer = scaled_picture.as_rgb8().map_or_else(
             // Format conversion requires a temporary allocation.
-            rgb8_image_buffer = scaled_picture.to_rgb8();
-            &rgb8_image_buffer
-        };
-        let input_image = InputImage::try_from(rgb8_image_buffer).map_err(|err| {
+            || Cow::Owned(scaled_picture.to_rgb8()),
+            Cow::Borrowed,
+        );
+        let input_image = InputImage::try_from(rgb8_image_buffer.as_ref()).map_err(|err| {
             ArtworkImageError::Other(
                 anyhow::Error::from(err).context("convert image to okmain input"),
             )
@@ -176,9 +173,6 @@ fn ingest_artwork_image(
         color,
         thumbnail,
     };
-    drop(scaled_picture);
-    debug_assert_eq!(Rc::strong_count(&picture), 1);
-    let picture = Rc::into_inner(picture).expect("infallible");
     Ok(IngestedArtworkImage {
         artwork_image,
         picture,
@@ -206,11 +200,7 @@ pub fn try_ingest_embedded_artwork_image(
                 let issue = format!("Unsupported image format: {unsupported_format:?}");
                 (Artwork::Unsupported, None, vec![issue])
             }
-            ArtworkImageError::Image(err) => {
-                let issue = format!("Failed to load embedded artwork image: {err}");
-                (Artwork::Irregular, None, vec![issue])
-            }
-            ArtworkImageError::Other(err) => {
+            err @ (ArtworkImageError::Image(_) | ArtworkImageError::Other(_)) => {
                 let issue = format!("Failed to load embedded artwork image: {err}");
                 (Artwork::Irregular, None, vec![issue])
             }

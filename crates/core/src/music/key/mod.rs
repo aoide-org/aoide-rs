@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use strum::IntoEnumIterator as _;
+
 pub type KeyCodeValue = u8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, strum::FromRepr, strum::EnumIter)]
@@ -106,40 +108,9 @@ impl KeyCode {
         Self::from_repr(val)
     }
 
-    /// Pitch class number.
-    ///
-    /// See also: <https://en.wikipedia.org/wiki/Pitch_class>
-    #[must_use]
-    pub const fn pitch_class_number(self) -> Option<KeyCodeValue> {
-        match self {
-            Self::Off => None,
-            Self::Cmaj | Self::Cmin => Some(0),
-            Self::Dbmaj | Self::Dbmin => Some(1),
-            Self::Dmaj | Self::Dmin => Some(2),
-            Self::Ebmaj | Self::Ebmin => Some(3),
-            Self::Emaj | Self::Emin => Some(4),
-            Self::Fmaj | Self::Fmin => Some(5),
-            Self::Gbmaj | Self::Gbmin => Some(6),
-            Self::Gmaj | Self::Gmin => Some(7),
-            Self::Abmaj | Self::Abmin => Some(8),
-            Self::Amaj | Self::Amin => Some(9),
-            Self::Bbmaj | Self::Bbmin => Some(10),
-            Self::Bmaj | Self::Bmin => Some(11),
-        }
-    }
-
-    /// Mode.
-    #[must_use]
-    pub const fn mode(self) -> Option<KeyMode> {
-        if matches!(self, Self::Off) {
-            return None;
-        }
-        let mode = match self.to_value() % 2 {
-            0 => KeyMode::Major,
-            1 => KeyMode::Minor,
-            _ => unreachable!(),
-        };
-        Some(mode)
+    /// Inverse lookup of a notation without any aliases.
+    fn find_by_str(s: &str, as_str: impl Fn(Self) -> &'static str) -> Option<Self> {
+        Self::iter().find(|code| as_str(*code) == s)
     }
 
     #[must_use]
@@ -176,38 +147,7 @@ impl KeyCode {
 
     #[must_use]
     pub fn try_from_canonical_str(s: &str) -> Option<Self> {
-        use KeyCode::*;
-        let code = match s {
-            "Off" => Off,
-            "Cmaj" => Cmaj,
-            "Amin" => Amin,
-            "Gmaj" => Gmaj,
-            "Emin" => Emin,
-            "Dmaj" => Dmaj,
-            "Bmin" => Bmin,
-            "Amaj" => Amaj,
-            "Gbmin" => Gbmin,
-            "Emaj" => Emaj,
-            "Dbmin" => Dbmin,
-            "Bmaj" => Bmaj,
-            "Abmin" => Abmin,
-            "Gbmaj" => Gbmaj,
-            "Ebmin" => Ebmin,
-            "Dbmaj" => Dbmaj,
-            "Bbmin" => Bbmin,
-            "Abmaj" => Abmaj,
-            "Fmin" => Fmin,
-            "Ebmaj" => Ebmaj,
-            "Cmin" => Cmin,
-            "Bbmaj" => Bbmaj,
-            "Gmin" => Gmin,
-            "Fmaj" => Fmaj,
-            "Dmin" => Dmin,
-            _ => {
-                return None;
-            }
-        };
-        Some(code)
+        Self::find_by_str(s, Self::as_canonical_str)
     }
 
     #[must_use]
@@ -408,38 +348,7 @@ impl KeyCode {
 
     #[must_use]
     pub fn try_from_openkey_str(s: &str) -> Option<Self> {
-        use KeyCode::*;
-        let code = match s {
-            "" => Off,
-            "1d" => Cmaj,
-            "1m" => Amin,
-            "2d" => Gmaj,
-            "2m" => Emin,
-            "3d" => Dmaj,
-            "3m" => Bmin,
-            "4d" => Amaj,
-            "4m" => Gbmin,
-            "5d" => Emaj,
-            "5m" => Dbmin,
-            "6d" => Bmaj,
-            "6m" => Abmin,
-            "7d" => Gbmaj,
-            "7m" => Ebmin,
-            "8d" => Dbmaj,
-            "8m" => Bbmin,
-            "9d" => Abmaj,
-            "9m" => Fmin,
-            "10d" => Ebmaj,
-            "10m" => Cmin,
-            "11d" => Bbmaj,
-            "11m" => Gmin,
-            "12d" => Fmaj,
-            "12m" => Dmin,
-            _ => {
-                return None;
-            }
-        };
-        Some(code)
+        Self::find_by_str(s, Self::as_openkey_str)
     }
 
     #[must_use]
@@ -476,38 +385,7 @@ impl KeyCode {
 
     #[must_use]
     pub fn try_from_lancelot_str(s: &str) -> Option<Self> {
-        use KeyCode::*;
-        let code = match s {
-            "" => Off,
-            "8B" => Cmaj,
-            "8A" => Amin,
-            "9B" => Gmaj,
-            "9A" => Emin,
-            "10B" => Dmaj,
-            "10A" => Bmin,
-            "11B" => Amaj,
-            "11A" => Gbmin,
-            "12B" => Emaj,
-            "12A" => Dbmin,
-            "1B" => Bmaj,
-            "1A" => Abmin,
-            "2B" => Gbmaj,
-            "2A" => Ebmin,
-            "3B" => Dbmaj,
-            "3A" => Bbmin,
-            "4B" => Abmaj,
-            "4A" => Fmin,
-            "5B" => Ebmaj,
-            "5A" => Cmin,
-            "6B" => Bbmaj,
-            "6A" => Gmin,
-            "7B" => Fmaj,
-            "7A" => Dmin,
-            _ => {
-                return None;
-            }
-        };
-        Some(code)
+        Self::find_by_str(s, Self::as_lancelot_str)
     }
 
     #[must_use]
@@ -544,38 +422,7 @@ impl KeyCode {
 
     #[must_use]
     pub fn try_from_traxsource_str(s: &str) -> Option<Self> {
-        use KeyCode::*;
-        let code = match s {
-            "" => Off,
-            "Cmaj" => Cmaj,
-            "Amin" => Amin,
-            "Gmaj" => Gmaj,
-            "Emin" => Emin,
-            "Dmaj" => Dmaj,
-            "Bmin" => Bmin,
-            "Amaj" => Amaj,
-            "F#min" => Gbmin,
-            "Emaj" => Emaj,
-            "C#min" => Dbmin,
-            "Bmaj" => Bmaj,
-            "G#min" => Abmin,
-            "F#maj" => Gbmaj,
-            "D#min" => Ebmin,
-            "C#maj" => Dbmaj,
-            "A#min" => Bbmin,
-            "G#maj" => Abmaj,
-            "Fmin" => Fmin,
-            "D#maj" => Ebmaj,
-            "Cmin" => Cmin,
-            "A#maj" => Bbmaj,
-            "Gmin" => Gmin,
-            "Fmaj" => Fmaj,
-            "Dmin" => Dmin,
-            _ => {
-                return None;
-            }
-        };
-        Some(code)
+        Self::find_by_str(s, Self::as_traxsource_str)
     }
 
     #[must_use]
@@ -682,38 +529,7 @@ impl KeyCode {
     /// See also `TKEY` in _ID3v2_: <https://id3.org/id3v2.4.0-frames>
     #[must_use]
     pub fn try_from_serato_str(s: &str) -> Option<Self> {
-        use KeyCode::*;
-        let code = match s {
-            "o" => Off,
-            "C" => Cmaj,
-            "Am" => Amin,
-            "G" => Gmaj,
-            "Em" => Emin,
-            "D" => Dmaj,
-            "Bm" => Bmin,
-            "A" => Amaj,
-            "F#m" => Gbmin,
-            "E" => Emaj,
-            "C#m" => Dbmin,
-            "B" => Bmaj,
-            "G#m" => Abmin,
-            "F#" => Gbmaj,
-            "Ebm" => Ebmin,
-            "C#" => Dbmaj,
-            "Bbm" => Bbmin,
-            "G#" => Abmaj,
-            "Fm" => Fmin,
-            "Eb" => Ebmaj,
-            "Cm" => Cmin,
-            "Bb" => Bbmaj,
-            "Gm" => Gmin,
-            "F" => Fmaj,
-            "Dm" => Dmin,
-            _ => {
-                return None;
-            }
-        };
-        Some(code)
+        Self::find_by_str(s, Self::as_serato_str)
     }
 }
 
@@ -740,7 +556,18 @@ pub enum KeyMode {
 /// The ordering numbering of the key code follows the
 /// Circle of fifth / Open Key notation in clock-wise orientation,
 /// alternating between major and minor keys.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    derive_more::Display,
+    derive_more::From,
+    derive_more::Into,
+)]
 #[repr(transparent)]
 pub struct KeySignature {
     code: KeyCode,
@@ -757,37 +584,15 @@ impl KeySignature {
         let Self { code } = self;
         code
     }
-
-    #[must_use]
-    pub const fn mode(self) -> Option<KeyMode> {
-        let Self { code } = self;
-        code.mode()
-    }
-}
-
-impl fmt::Display for KeySignature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.code().fmt(f)
-    }
-}
-
-impl From<KeyCode> for KeySignature {
-    fn from(from: KeyCode) -> Self {
-        KeySignature::new(from)
-    }
-}
-
-impl From<KeySignature> for KeyCode {
-    fn from(from: KeySignature) -> Self {
-        from.code()
-    }
 }
 
 ///////////////////////////////////////////////////////////////////////
 // OpenKeySignature
 ///////////////////////////////////////////////////////////////////////
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, derive_more::From, derive_more::Into,
+)]
 pub struct OpenKeySignature(KeySignature);
 
 impl OpenKeySignature {
@@ -812,23 +617,6 @@ impl OpenKeySignature {
     pub const fn code(self) -> KeyCodeValue {
         1 + (self.0.code().to_value() - 1) / 2
     }
-
-    #[must_use]
-    pub const fn mode(self) -> Option<KeyMode> {
-        self.0.mode()
-    }
-}
-
-impl From<KeySignature> for OpenKeySignature {
-    fn from(key_sig: KeySignature) -> OpenKeySignature {
-        OpenKeySignature(key_sig)
-    }
-}
-
-impl From<OpenKeySignature> for KeySignature {
-    fn from(from: OpenKeySignature) -> Self {
-        from.0
-    }
 }
 
 impl fmt::Display for OpenKeySignature {
@@ -841,7 +629,9 @@ impl fmt::Display for OpenKeySignature {
 // LancelotKeySignature
 ///////////////////////////////////////////////////////////////////////
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, derive_more::From, derive_more::Into,
+)]
 pub struct LancelotKeySignature(KeySignature);
 
 impl LancelotKeySignature {
@@ -866,23 +656,6 @@ impl LancelotKeySignature {
     pub const fn code(self) -> KeyCodeValue {
         1 + self.0.code().to_value().midpoint(13) % 12
     }
-
-    #[must_use]
-    pub const fn mode(self) -> Option<KeyMode> {
-        self.0.mode()
-    }
-}
-
-impl From<KeySignature> for LancelotKeySignature {
-    fn from(key_sig: KeySignature) -> Self {
-        LancelotKeySignature(key_sig)
-    }
-}
-
-impl From<LancelotKeySignature> for KeySignature {
-    fn from(from: LancelotKeySignature) -> Self {
-        from.0
-    }
 }
 
 impl fmt::Display for LancelotKeySignature {
@@ -895,7 +668,9 @@ impl fmt::Display for LancelotKeySignature {
 // EngineKeySignature (as found in Denon Engine Prime Library)
 ///////////////////////////////////////////////////////////////////////
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, derive_more::From, derive_more::Into,
+)]
 pub struct EngineKeySignature(KeySignature);
 
 impl EngineKeySignature {
@@ -915,23 +690,6 @@ impl EngineKeySignature {
             1 => 24,
             code => code - 1,
         }
-    }
-
-    #[must_use]
-    pub const fn mode(self) -> Option<KeyMode> {
-        self.0.mode()
-    }
-}
-
-impl From<KeySignature> for EngineKeySignature {
-    fn from(key_sig: KeySignature) -> Self {
-        EngineKeySignature(key_sig)
-    }
-}
-
-impl From<EngineKeySignature> for KeySignature {
-    fn from(from: EngineKeySignature) -> Self {
-        from.0
     }
 }
 

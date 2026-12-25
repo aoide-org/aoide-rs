@@ -26,7 +26,6 @@ use aoide::{
             FACET_ID_MBID_RELEASE, FACET_ID_MBID_RELEASE_ARTIST, FACET_ID_MBID_RELEASE_GROUP,
             FACET_ID_MBID_TRACK, FACET_ID_MBID_WORK, FACET_ID_MOOD, FACET_ID_XID,
         },
-        title::{Kind as TitleKind, Title, Titles},
     },
     util::{
         clock::{DateOrDateTime, OffsetDateTimeMs, YyyyMmDdDate},
@@ -198,15 +197,13 @@ impl TrackEditDraft {
             custom_tags: _,
         } = self;
         if *title != unmodified.title {
-            set_main_title(&mut track.titles, non_empty_trimmed(title));
+            track.set_track_title(non_empty_trimmed(title));
         }
         if *artist != unmodified.artist {
             track.set_track_artist(non_empty_trimmed(artist));
         }
         if *album_title != unmodified.album_title {
-            let mut album = std::mem::take(&mut track.album).untie();
-            set_main_title(&mut album.titles, non_empty_trimmed(album_title));
-            track.album = Canonical::tie(album);
+            track.set_album_title(non_empty_trimmed(album_title));
         }
         if *album_artist != unmodified.album_artist {
             track.set_album_artist(non_empty_trimmed(album_artist));
@@ -322,25 +319,6 @@ fn non_empty_trimmed(input: &str) -> Option<String> {
     trimmed_non_empty_from(input).map(Cow::into_owned)
 }
 
-fn set_main_title(titles: &mut Canonical<Vec<Title>>, name: Option<String>) {
-    let mut untied = std::mem::take(titles).untie();
-    if Titles::set_kind_title(&mut untied, TitleKind::Main, name) {
-        *titles = untied.canonicalize_into();
-    } else {
-        *titles = Canonical::tie(untied);
-    }
-}
-
-fn filter_faceted_tags<'a>(
-    tags: &'a Tags<'static>,
-    facet_id: &'a TagFacetId,
-) -> impl Iterator<Item = &'a PlainTag<'static>> {
-    tags.facets
-        .iter()
-        .filter(move |faceted_tags| faceted_tags.facet_id == *facet_id)
-        .flat_map(|faceted_tags| faceted_tags.tags.iter())
-}
-
 /// The labels of the genres in their intended order.
 ///
 /// Tags are canonically ordered by label. The intended order is encoded
@@ -348,7 +326,7 @@ fn filter_faceted_tags<'a>(
 /// Genres with equal scores remain ordered by label.
 #[must_use]
 pub(super) fn genre_labels<'a>(tags: &'a Tags<'static>) -> Vec<&'a str> {
-    filter_faceted_tags(tags, FACET_ID_GENRE)
+    tags.facet_tags(FACET_ID_GENRE)
         .sorted_by(|lhs, rhs| rhs.score.value().total_cmp(&lhs.score.value()))
         .filter_map(|tag| tag.label.as_ref().map(TagLabel::as_str))
         .collect()
@@ -373,7 +351,7 @@ fn assign_genre_scores_by_position(tags: &mut Tags<'static>) {
 
 #[must_use]
 fn join_faceted_tag_labels(tags: &Tags<'static>, facet_id: &TagFacetId) -> String {
-    filter_faceted_tags(tags, facet_id)
+    tags.facet_tags(facet_id)
         .filter_map(|tag| tag.label.as_ref().map(TagLabel::as_str))
         .join(LINE_SEPARATOR)
 }
@@ -390,7 +368,7 @@ fn replace_faceted_tags<'a>(
         .into_iter()
         .filter_map(|label| TagLabel::clamp_from(label.to_owned()))
         .map(|label| {
-            filter_faceted_tags(tags, facet_id)
+            tags.facet_tags(facet_id)
                 .find(|tag| tag.label.as_ref() == Some(&label))
                 .cloned()
                 .unwrap_or_else(|| PlainTag {

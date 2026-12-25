@@ -224,7 +224,9 @@ impl<'de, T> serde::Deserialize<'de> for EntityUidTyped<T> {
 // A 1-based, non-negative, monotonously increasing number
 pub type EntityRevisionValue = u64;
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display,
+)]
 #[repr(transparent)]
 #[cfg_attr(
     feature = "serde",
@@ -254,11 +256,6 @@ impl EntityRevision {
     const RESERVED_DEFAULT: Self = Self(0);
 
     const INITIAL: Self = Self(1);
-
-    #[must_use]
-    pub fn is_initial(self) -> bool {
-        self == Self::INITIAL
-    }
 
     #[must_use]
     pub fn prev(self) -> Option<Self> {
@@ -298,13 +295,6 @@ impl Validate for EntityRevision {
         ValidationContext::new()
             .invalidate_if(*self < Self::INITIAL, Self::Invalidity::OutOfRange)
             .into()
-    }
-}
-
-impl fmt::Display for EntityRevision {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(number) = self;
-        number.fmt(f)
     }
 }
 

@@ -104,12 +104,7 @@ impl PartialOrd for OffsetDateTimeMs {
 
 impl From<&Zoned> for OffsetDateTimeMs {
     fn from(from: &Zoned) -> Self {
-        let utc_date_time = from.timestamp().into();
-        let utc_offset_secs = from.offset().seconds();
-        Self {
-            utc_date_time,
-            utc_offset_secs,
-        }
+        Self::from_zoned(from)
     }
 }
 
@@ -237,12 +232,7 @@ impl OffsetDateTimeMs {
     #[must_use]
     pub fn to_zoned(&self) -> Zoned {
         let (timestamp, offset) = self.to_timestamp_with_offset();
-        let time_zone = if offset.is_zero() {
-            TimeZone::UTC
-        } else {
-            TimeZone::fixed(offset)
-        };
-        Zoned::new(timestamp, time_zone)
+        Zoned::new(timestamp, TimeZone::fixed(offset))
     }
 
     #[must_use]
@@ -268,17 +258,12 @@ impl FromStr for OffsetDateTimeMs {
 
 impl fmt::Display for OffsetDateTimeMs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            utc_date_time,
-            utc_offset_secs,
-        } = self;
-        let timestamp = utc_date_time.to_timestamp();
-        if *utc_offset_secs == 0 {
+        let (timestamp, offset) = self.to_timestamp_with_offset();
+        if offset.is_zero() {
             // Zulu offset.
             timestamp.fmt(f)
         } else {
             // Numeric offset.
-            let offset = Offset::from_seconds(*utc_offset_secs).expect("valid offset");
             timestamp.display_with_offset(offset).fmt(f)
         }
     }
@@ -342,23 +327,28 @@ impl YyyyMmDdDate {
         (self.0 % 100) as DayOfMonthType
     }
 
-    #[must_use]
-    pub fn from_date(from: Date) -> Self {
+    /// Compose the decimal digits without any validation.
+    fn compose(year: YearType, month: MonthType, day_of_month: DayOfMonthType) -> Self {
         Self(
-            YyyyMmDdDateValue::from(from.year()) * 10_000
-                + YyyyMmDdDateValue::from(from.month()) * 100
-                + YyyyMmDdDateValue::from(from.day()),
+            YyyyMmDdDateValue::from(year) * 10_000
+                + YyyyMmDdDateValue::from(month) * 100
+                + YyyyMmDdDateValue::from(day_of_month),
         )
     }
 
     #[must_use]
+    pub fn from_date(from: Date) -> Self {
+        Self::compose(from.year(), from.month(), from.day())
+    }
+
+    #[must_use]
     pub fn from_year(year: YearType) -> Self {
-        Self(YyyyMmDdDateValue::from(year) * 10_000)
+        Self::compose(year, 0, 0)
     }
 
     #[must_use]
     pub fn from_year_month(year: YearType, month: MonthType) -> Self {
-        Self(YyyyMmDdDateValue::from(year) * 10_000 + YyyyMmDdDateValue::from(month) * 100)
+        Self::compose(year, month, 0)
     }
 
     /// Create a valid date from its parts.
@@ -382,11 +372,7 @@ impl YyyyMmDdDate {
         {
             return None;
         }
-        let date = Self(
-            YyyyMmDdDateValue::from(year) * 10_000
-                + YyyyMmDdDateValue::from(month.unwrap_or(0)) * 100
-                + YyyyMmDdDateValue::from(day_of_month.unwrap_or(0)),
-        );
+        let date = Self::compose(year, month.unwrap_or(0), day_of_month.unwrap_or(0));
         date.is_valid().then_some(date)
     }
 
@@ -463,7 +449,7 @@ impl fmt::Display for YyyyMmDdDate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From)]
 pub enum DateOrDateTime {
     Date(YyyyMmDdDate),
     DateTime(OffsetDateTimeMs),
@@ -478,21 +464,18 @@ impl DateOrDateTime {
         }
     }
 
+    /// The precise time stamp, if available.
+    #[must_use]
+    pub const fn date_time(&self) -> Option<&OffsetDateTimeMs> {
+        match self {
+            Self::Date(_) => None,
+            Self::DateTime(inner) => Some(inner),
+        }
+    }
+
     #[must_use]
     pub fn is_valid(&self) -> bool {
         <Self as IsValid>::is_valid(self)
-    }
-}
-
-impl From<OffsetDateTimeMs> for DateOrDateTime {
-    fn from(from: OffsetDateTimeMs) -> Self {
-        Self::DateTime(from)
-    }
-}
-
-impl From<YyyyMmDdDate> for DateOrDateTime {
-    fn from(from: YyyyMmDdDate) -> Self {
-        Self::Date(from)
     }
 }
 
@@ -511,15 +494,6 @@ impl PartialOrd for DateOrDateTime {
             (Self::Date(lhs), Self::Date(rhs)) => lhs.partial_cmp(rhs),
             (Self::DateTime(lhs), Self::DateTime(rhs)) => lhs.partial_cmp(rhs),
             (Self::Date(_), Self::DateTime(_)) | (Self::DateTime(_), Self::Date(_)) => None,
-        }
-    }
-}
-
-impl fmt::Display for DateOrDateTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Date(date) => date.fmt(f),
-            Self::DateTime(datetime) => datetime.fmt(f),
         }
     }
 }

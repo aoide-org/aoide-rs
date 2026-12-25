@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::ops::RangeBounds;
-
 use bitflags::bitflags;
 use jiff::{Timestamp, tz::TimeZone};
-use rand::{Rng, seq::SliceRandom as _};
 use semval::prelude::*;
 
 use crate::{
@@ -119,7 +116,7 @@ impl Validate for Entry {
 }
 
 bitflags! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Flags: u8 {
         const LOCKED = 0b0000_0001;
     }
@@ -129,12 +126,6 @@ impl Flags {
     #[must_use]
     pub const fn is_valid(self) -> bool {
         Self::all().contains(self)
-    }
-}
-
-impl Default for Flags {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 
@@ -229,34 +220,8 @@ pub struct PlaylistWithEntries {
 impl PlaylistWithEntries {
     #[must_use]
     pub fn entries_added_ts_minmax(&self) -> Option<(Timestamp, Timestamp)> {
-        let mut entries = self.entries.iter();
-        if let Some(first_added) = entries.next().map(|e| &e.added_ts) {
-            let mut added_min = *first_added;
-            let mut added_max = *first_added;
-            for e in entries {
-                if added_min > e.added_ts {
-                    added_min = e.added_ts;
-                }
-                if added_max < e.added_ts {
-                    added_max = e.added_ts;
-                }
-            }
-            Some((added_min, added_max))
-        } else {
-            None
-        }
-    }
-
-    pub fn replace_entries(
-        &mut self,
-        range: impl RangeBounds<usize>,
-        new_entries: impl IntoIterator<Item = Entry>,
-    ) {
-        self.entries.splice(range, new_entries);
-    }
-
-    pub fn shuffle_entries_with<T: Rng>(&mut self, rng: &mut T) {
-        self.entries.shuffle(rng);
+        let added_ts = self.entries.iter().map(|entry| entry.added_ts);
+        Some((added_ts.clone().min()?, added_ts.max()?))
     }
 
     #[must_use]
@@ -312,7 +277,7 @@ impl From<(Entity, Vec<Entry>)> for EntityWithEntries {
         let (entity, entries) = from;
         let (hdr, body) = entity.into();
         Self::new(
-            EntityHeaderTyped::from_untyped(hdr.into_untyped()),
+            hdr,
             PlaylistWithEntries {
                 playlist: body,
                 entries,

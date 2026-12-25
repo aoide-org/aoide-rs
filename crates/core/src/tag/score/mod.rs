@@ -62,13 +62,6 @@ impl Score {
         debug_assert!(self.is_valid());
         (self.value() * ScoreValue::from(1_000)).round() / ScoreValue::from(10)
     }
-
-    // Convert to an integer permille value
-    #[must_use]
-    pub fn to_permille(self) -> u16 {
-        debug_assert!(self.is_valid());
-        (self.value() * ScoreValue::from(1_000)).round() as u16
-    }
 }
 
 impl Default for Score {

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::borrow::Cow;
-
 use mime::Mime;
 use semval::prelude::*;
 
@@ -19,34 +17,8 @@ use self::content::{
 
 mod digest;
 pub use self::digest::{
-    MediaDigest, digest_duration, digest_os_str, digest_path, digest_system_time, digest_u64,
-    digest_u128,
+    MediaDigest, digest_duration, digest_os_str, digest_system_time, digest_u64, digest_u128,
 };
-
-/// Concatenate encoder properties
-///
-/// Some but not all file formats specify two different encoder
-/// properties, namely *encoded by* and *encoder settings*. In
-/// aoide those properties are represented by a single string.
-///
-/// Either of the strings might be empty if unknown.
-pub fn concat_encoder_strings<'a, T>(encoded_by: &'a T, encoder_settings: &'a T) -> Cow<'a, str>
-where
-    T: AsRef<str> + ?Sized,
-{
-    let encoded_by = encoded_by.as_ref().trim();
-    let encoder_settings = encoder_settings.as_ref().trim();
-    if encoded_by.is_empty() {
-        Cow::Borrowed(encoder_settings)
-    } else if encoder_settings.is_empty() {
-        Cow::Borrowed(encoded_by)
-    } else {
-        // Concatenate both strings into a single field
-        debug_assert_ne!(encoded_by, "");
-        debug_assert_ne!(encoder_settings, "");
-        [encoded_by, encoder_settings].join(" ").into()
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Content {

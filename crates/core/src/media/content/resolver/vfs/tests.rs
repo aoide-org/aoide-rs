@@ -187,7 +187,7 @@ fn remap_content_path_to_file_path() {
         .unwrap();
 
     let vfs = RemappingVfsResolver::new(canonical_root_url.clone(), None, None).unwrap();
-    assert!(vfs.root_url.is_none());
+    assert!(!vfs.is_remapped());
     assert!(vfs.root_path.is_empty());
     assert_eq!(
         ["file://", ROOT_PATH, CONTENT_PATH.as_str()]
@@ -203,7 +203,8 @@ fn remap_content_path_to_file_path() {
         Some(override_root_url.clone()),
     )
     .unwrap();
-    assert_eq!(vfs_override.root_url.as_ref(), Some(canonical_root_url));
+    assert!(vfs_override.is_remapped());
+    assert_eq!(vfs_override.canonical_root_url(), canonical_root_url);
     assert!(vfs_override.root_path.is_empty());
     assert_eq!(
         ["file://", OVERRIDE_ROOT_PATH, CONTENT_PATH.as_str()]
@@ -215,7 +216,7 @@ fn remap_content_path_to_file_path() {
 
     let vfs_sub =
         RemappingVfsResolver::new(canonical_root_url.clone(), Some(root_sub_url), None).unwrap();
-    assert!(vfs.root_url.is_none());
+    assert!(!vfs.is_remapped());
     assert_eq!(vfs_sub.root_path, ContentPath::new(SUB_PATH.into()));
     assert_eq!(
         ["file://", ROOT_PATH, CONTENT_PATH.as_str()]
@@ -231,7 +232,8 @@ fn remap_content_path_to_file_path() {
         Some(override_root_url.clone()),
     )
     .unwrap();
-    assert_eq!(vfs_sub_override.root_url.as_ref(), Some(canonical_root_url));
+    assert!(vfs_sub_override.is_remapped());
+    assert_eq!(vfs_sub_override.canonical_root_url(), canonical_root_url);
     assert_eq!(
         vfs_sub_override.root_path,
         ContentPath::new(SUB_PATH.into())

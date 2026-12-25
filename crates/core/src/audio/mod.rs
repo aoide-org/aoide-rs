@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
 use semval::prelude::*;
 
@@ -21,7 +21,8 @@ pub use self::signal::*;
 pub type PositionMsValue = f64;
 
 /// The position in an audio stream in milliseconds.
-#[derive(Copy, Clone, Debug, Default, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, PartialOrd, derive_more::Display)]
+#[display("{_0:+} {}", Self::UNIT_OF_MEASURE)]
 #[repr(transparent)]
 #[cfg_attr(
     feature = "serde",
@@ -39,12 +40,12 @@ impl PositionMs {
     pub const UNIT_OF_MEASURE: &'static str = "ms";
 
     #[must_use]
-    pub const fn new(value: DurationMsValue) -> Self {
+    pub const fn new(value: PositionMsValue) -> Self {
         Self(value)
     }
 
     #[must_use]
-    pub const fn value(self) -> DurationMsValue {
+    pub const fn value(self) -> PositionMsValue {
         let Self(value) = self;
         value
     }
@@ -70,24 +71,14 @@ impl Validate for PositionMs {
     }
 }
 
-impl fmt::Display for PositionMs {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{value:+} {unit}",
-            value = self.value(),
-            unit = Self::UNIT_OF_MEASURE
-        )
-    }
-}
-
 ///////////////////////////////////////////////////////////////////////
 // Duration
 ///////////////////////////////////////////////////////////////////////
 
 pub type DurationMsValue = f64;
 
-#[derive(Copy, Clone, Debug, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, PartialOrd, derive_more::Display)]
+#[display("{_0} {}", Self::UNIT_OF_MEASURE)]
 #[repr(transparent)]
 #[cfg_attr(
     feature = "serde",
@@ -164,26 +155,7 @@ impl TryFrom<DurationMs> for Duration {
     type Error = DurationOutOfRangeError;
 
     fn try_from(value: DurationMs) -> Result<Self, Self::Error> {
-        let millis = value.0;
-        if !millis.is_finite() || millis < 0.0 {
-            return Err(DurationOutOfRangeError);
-        }
-        let secs = millis / 1_000.0;
-        if secs > Duration::MAX.as_secs_f64() {
-            return Err(DurationOutOfRangeError);
-        }
-        Ok(Self::from_secs_f64(millis / 1_000.0))
-    }
-}
-
-impl fmt::Display for DurationMs {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{value} {unit}",
-            value = self.value(),
-            unit = Self::UNIT_OF_MEASURE
-        )
+        Self::try_from_secs_f64(value.0 / 1_000.0).map_err(|_| DurationOutOfRangeError)
     }
 }
 

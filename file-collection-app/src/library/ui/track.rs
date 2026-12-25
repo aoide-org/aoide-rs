@@ -270,16 +270,7 @@ fn filter_faceted_track_tag_labels<'a>(
 ) -> impl Iterator<Item = &'a aoide::tag::Label<'a>> {
     track
         .tags
-        .facets
-        .iter()
-        .filter_map(|faceted_tags| {
-            if faceted_tags.facet_id == *facet_id {
-                Some(faceted_tags.tags.iter())
-            } else {
-                None
-            }
-        })
-        .flatten()
+        .facet_tags(facet_id)
         .filter_map(|tag| tag.label.as_ref())
 }
 

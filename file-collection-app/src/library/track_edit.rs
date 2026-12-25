@@ -351,7 +351,7 @@ mod tests {
                 .unwrap()
                 .id;
             let mut track = Track::new_from_media_source(media_source);
-            track.set_track_title("Title");
+            track.set_track_title("Title".to_owned());
             let mut draft = TrackEditDraft::from_track(&track);
             draft.genres = "Ambient\nHouse\nTechno".to_owned();
             let track = draft.to_track(&track).unwrap();

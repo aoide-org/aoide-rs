@@ -57,3 +57,9 @@ fn non_empty_from_empty() {
 fn non_empty_from_non_empty() {
     assert_eq!(Some(" ".into()), non_empty_from(" "));
 }
+
+#[test]
+fn trim_from_borrowed_multi_byte_whitespace() {
+    // The last bytes of 'à' (C3 A0) and U+00A0 (C2 A0) are equal.
+    assert_eq!("à", trim_from_borrowed("à\u{A0}"));
+}
