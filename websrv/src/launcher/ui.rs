@@ -10,12 +10,12 @@ use parking_lot::Mutex;
 use rfd::FileDialog;
 
 use crate::{
-    LauncherMutex, app_dirs,
+    LauncherMutex,
     config::{Config, EndpointConfig},
     join_runtime_thread,
     launcher::State as LauncherState,
     runtime::State as RuntimeState,
-    save_app_config, shutdown_signal,
+    save_or_discard_app_config, shutdown_signal,
 };
 
 /// Editable text fields of the configuration.
@@ -83,6 +83,7 @@ pub(crate) fn close_on_shutdown_signal(ctx: Context) {
 pub(crate) struct App {
     launcher: Arc<LauncherMutex>,
     last_config: Config,
+    save_config_on_exit: bool,
     state: State,
     config_form: ConfigForm,
     last_error: Arc<Mutex<Option<String>>>,
@@ -98,11 +99,16 @@ enum State {
 }
 
 impl App {
-    pub(crate) fn new(launcher: Arc<LauncherMutex>, config: Config) -> Self {
+    pub(crate) fn new(
+        launcher: Arc<LauncherMutex>,
+        config: Config,
+        save_config_on_exit: bool,
+    ) -> Self {
         let config_form = ConfigForm::from(&config);
         Self {
             launcher,
             last_config: config,
+            save_config_on_exit,
             state: State::Idle,
             config_form,
             last_error: Arc::new(Mutex::new(None)),
@@ -309,6 +315,7 @@ impl eframe::App for App {
         let App {
             launcher,
             last_config,
+            save_config_on_exit,
             state,
             ..
         } = self;
@@ -329,9 +336,7 @@ impl eframe::App for App {
                 .err()
                 .map(|err| err.to_string());
         }
-        if let Some(app_dirs) = app_dirs() {
-            save_app_config(&app_dirs, last_config);
-        }
+        save_or_discard_app_config(last_config, *save_config_on_exit);
     }
 
     fn logic(&mut self, ctx: &Context, _frame: &mut Frame) {

@@ -80,6 +80,17 @@ pub fn save_app_config(app_dirs: &ProjectDirs, config: &Config) {
     }
 }
 
+/// Save the configuration on exit unless it is only temporary.
+fn save_or_discard_app_config(config: &Config, save: bool) {
+    if !save {
+        log::info!("Discarding current configuration");
+        return;
+    }
+    if let Some(app_dirs) = app_dirs() {
+        save_app_config(&app_dirs, config);
+    }
+}
+
 pub fn join_runtime_thread(join_handle: JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
     log::info!("Awaiting termination of runtime thread");
     match join_handle.join() {
@@ -147,7 +158,11 @@ fn main() {
                 let launcher = Arc::clone(&launcher);
                 move |creation_context| {
                     launcher::ui::close_on_shutdown_signal(creation_context.egui_ctx.clone());
-                    Ok(Box::new(launcher::ui::App::new(launcher, config)))
+                    Ok(Box::new(launcher::ui::App::new(
+                        launcher,
+                        config,
+                        save_config_on_exit,
+                    )))
                 }
             }),
         ) {
@@ -200,13 +215,7 @@ fn run_headless(launcher: Arc<LauncherMutex>, config: Config, save_config_on_exi
     join_runtime_thread(runtime_thread).ok();
     log::info!("Resuming main thread");
 
-    if save_config_on_exit {
-        if let Some(app_dirs) = app_dirs() {
-            save_app_config(&app_dirs, &config);
-        }
-    } else {
-        log::info!("Discarding current configuration");
-    }
+    save_or_discard_app_config(&config, save_config_on_exit);
 }
 
 async fn shutdown_signal() {
