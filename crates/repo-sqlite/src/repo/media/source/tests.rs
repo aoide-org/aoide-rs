@@ -6,7 +6,7 @@ use test_log::test;
 
 use aoide_core::{
     Collection, CollectionEntity, CollectionHeader,
-    audio::DurationMs,
+    audio::{ChannelFlags, Channels, DurationMs},
     media::{
         self,
         artwork::{
@@ -466,5 +466,46 @@ fn relocate_by_content_path() -> anyhow::Result<()> {
         )?
     );
 
+    Ok(())
+}
+
+fn new_media_source(path: &str, channels: Option<Channels>) -> media::Source {
+    media::Source {
+        collected_at: OffsetDateTimeMs::now_local(),
+        content: media::Content {
+            link: ContentLink {
+                path: ContentPath::from(path.to_owned()),
+                rev: None,
+            },
+            r#type: "audio/mpeg".parse().unwrap(),
+            digest: None,
+            metadata_flags: Default::default(),
+            metadata: AudioContentMetadata {
+                channels,
+                ..Default::default()
+            }
+            .into(),
+        },
+        artwork: Default::default(),
+    }
+}
+
+#[test]
+fn insert_and_update_media_source_with_channel_flags() -> anyhow::Result<()> {
+    let mut db = establish_connection()?;
+    let mut db = crate::Connection::new(&mut db);
+    let fixture = Fixture::new(&mut db)?;
+
+    let stereo = Channels::Flags(ChannelFlags::FRONT_LEFT | ChannelFlags::FRONT_RIGHT);
+    let source = new_media_source("file.mp3", Some(stereo));
+    let id = db
+        .insert_media_source(fixture.collection_id, UtcDateTimeMs::now(), &source)?
+        .id;
+    assert_eq!(source, db.load_media_source(id)?.1);
+
+    let mono = Channels::Flags(ChannelFlags::FRONT_CENTER);
+    let source = new_media_source("file.mp3", Some(mono));
+    db.update_media_source(id, UtcDateTimeMs::now(), &source)?;
+    assert_eq!(source, db.load_media_source(id)?.1);
     Ok(())
 }

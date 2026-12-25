@@ -225,10 +225,10 @@ impl TryFrom<QueryableRecord> for (RecordHeader, Source) {
     }
 }
 
-/// Columns that are both inserted and updated.
 #[derive(Debug, Insertable, AsChangeset)]
 #[diesel(table_name = media_source, treat_none_as_null = true, treat_none_as_default_value = false)]
-pub struct SourceColumns<'a> {
+pub struct UpdatableRecord<'a> {
+    pub row_updated_ms: TimestampMillis,
     pub collected_at: String,
     pub collected_ms: TimestampMillis,
     pub content_link_rev: Option<ContentRevisionSignedValue>,
@@ -238,6 +238,7 @@ pub struct SourceColumns<'a> {
     pub content_metadata_flags: i16,
     pub audio_duration_ms: Option<DurationMsValue>,
     pub audio_channel_count: Option<i16>,
+    pub audio_channel_mask: Option<i32>,
     pub audio_samplerate_hz: Option<SampleRateHzValue>,
     pub audio_bitrate_bps: Option<BitrateBpsValue>,
     pub audio_loudness_lufs: Option<LoudnessLufsValue>,
@@ -254,8 +255,8 @@ pub struct SourceColumns<'a> {
     pub artwork_thumbnail: Option<&'a [u8]>,
 }
 
-impl<'a> SourceColumns<'a> {
-    fn bind(source: &'a Source) -> Self {
+impl<'a> UpdatableRecord<'a> {
+    pub fn bind(updated_at: UtcDateTimeMs, updated_source: &'a Source) -> Self {
         let Source {
             collected_at,
             content:
@@ -271,7 +272,7 @@ impl<'a> SourceColumns<'a> {
                     metadata_flags: content_metadata_flags,
                 },
             artwork,
-        } = source;
+        } = updated_source;
         let ContentMetadata::Audio(audio_metadata) = content_metadata;
         let (artwork_source, artwork_uri, artwork_image) =
             artwork
@@ -324,6 +325,7 @@ impl<'a> SourceColumns<'a> {
             artwork_thumbnail = None;
         }
         Self {
+            row_updated_ms: updated_at.unix_timestamp_millis(),
             collected_at: collected_at.to_string(),
             collected_ms: collected_at.to_utc().unix_timestamp_millis(),
             content_link_path: content_link_path.as_str(),
@@ -335,6 +337,10 @@ impl<'a> SourceColumns<'a> {
             audio_channel_count: audio_metadata
                 .channels
                 .map(|channels| channels.count().value().cast_signed()),
+            audio_channel_mask: audio_metadata
+                .channels
+                .and_then(Channels::flags)
+                .map(|flags| flags.bits().cast_signed()),
             audio_samplerate_hz: audio_metadata.sample_rate.map(SampleRateHz::value),
             audio_bitrate_bps: audio_metadata.bitrate.map(BitrateBps::value),
             audio_loudness_lufs: audio_metadata.loudness.map(LoudnessLufs::value),
@@ -357,11 +363,9 @@ impl<'a> SourceColumns<'a> {
 #[diesel(table_name = media_source)]
 pub struct InsertableRecord<'a> {
     pub row_created_ms: TimestampMillis,
-    pub row_updated_ms: TimestampMillis,
     pub collection_id: RowId,
-    // FIXME: `audio_channel_mask` is not inserted, only updated.
     #[diesel(embed)]
-    pub columns: SourceColumns<'a>,
+    pub updatable: UpdatableRecord<'a>,
 }
 
 impl<'a> InsertableRecord<'a> {
@@ -370,35 +374,10 @@ impl<'a> InsertableRecord<'a> {
         collection_id: CollectionId,
         created_source: &'a Source,
     ) -> Self {
-        let row_created_updated_ms = created_at.unix_timestamp_millis();
         Self {
-            row_created_ms: row_created_updated_ms,
-            row_updated_ms: row_created_updated_ms,
+            row_created_ms: created_at.unix_timestamp_millis(),
             collection_id: collection_id.into(),
-            columns: SourceColumns::bind(created_source),
-        }
-    }
-}
-
-#[derive(Debug, AsChangeset)]
-#[diesel(table_name = media_source, treat_none_as_null = true)]
-pub struct UpdatableRecord<'a> {
-    pub row_updated_ms: TimestampMillis,
-    pub audio_channel_mask: Option<i32>,
-    #[diesel(embed)]
-    pub columns: SourceColumns<'a>,
-}
-
-impl<'a> UpdatableRecord<'a> {
-    pub fn bind(updated_at: UtcDateTimeMs, updated_source: &'a Source) -> Self {
-        let ContentMetadata::Audio(audio_metadata) = &updated_source.content.metadata;
-        Self {
-            row_updated_ms: updated_at.unix_timestamp_millis(),
-            audio_channel_mask: audio_metadata
-                .channels
-                .and_then(Channels::flags)
-                .map(|flags| flags.bits() as _),
-            columns: SourceColumns::bind(updated_source),
+            updatable: UpdatableRecord::bind(created_at, created_source),
         }
     }
 }
