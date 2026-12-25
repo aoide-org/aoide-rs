@@ -13,7 +13,7 @@ use strum::FromRepr;
 
 use crate::{
     SortDirection,
-    filter::{FilterModifier, NumericValue, ScalarFieldFilter, StringFilter},
+    filter::{NumericValue, ScalarFieldFilter, StringPredicate},
     media::source::ResolveUrlFromContentPath,
     tag,
 };
@@ -90,8 +90,6 @@ pub enum Scope {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorPhraseFilter {
-    pub modifier: Option<FilterModifier>,
-
     /// The given scope or any scope if `None`.
     pub scope: Option<Scope>,
 
@@ -107,8 +105,6 @@ pub struct ActorPhraseFilter {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TitlePhraseFilter {
-    pub modifier: Option<FilterModifier>,
-
     /// The given scope or any scope if `None`.
     pub scope: Option<Scope>,
 
@@ -164,7 +160,8 @@ pub enum Filter {
     DateTime(DateTimeFieldFilter),
     Condition(ConditionFilter),
     Tag(tag::search::Filter),
-    CueLabel(StringFilter<'static>),
+    /// Any cue with a matching label or any cue at all if `None`.
+    CueLabel(Option<StringPredicate<'static>>),
     AnyTrackUid(Vec<TrackUid>),
     AnyPlaylistUid(Vec<PlaylistUid>),
     All(Vec<Filter>),

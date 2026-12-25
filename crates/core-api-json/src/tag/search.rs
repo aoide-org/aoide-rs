@@ -66,6 +66,7 @@ impl From<_inner::FacetsFilter> for FacetsFilter {
     schemars(rename = "TagFilter")
 )]
 pub struct Filter {
+    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modifier: Option<FilterModifier>,
 
@@ -79,35 +80,16 @@ pub struct Filter {
     pub score: Option<NumericPredicate>,
 }
 
-#[cfg(feature = "backend")]
-impl From<Filter> for _inner::Filter {
-    fn from(from: Filter) -> Self {
-        let Filter {
-            modifier,
-            facets,
-            label,
-            score,
-        } = from;
-        Self {
-            modifier: modifier.map(Into::into),
-            facets: facets.map(Into::into),
-            label: label.map(Into::into),
-            score: score.map(Into::into),
-        }
-    }
-}
-
 #[cfg(feature = "frontend")]
 impl From<_inner::Filter> for Filter {
     fn from(from: _inner::Filter) -> Self {
         let _inner::Filter {
-            modifier,
             facets,
             label,
             score,
         } = from;
         Self {
-            modifier: modifier.map(Into::into),
+            modifier: None,
             facets: facets.map(Into::into),
             label: label.map(Into::into),
             score: score.map(Into::into),

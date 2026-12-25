@@ -1,6 +1,7 @@
 {
-  "tag": {
-    "modifier": "complement",
-    "facets": { "anyOf": ["gnre"] }
+  "not": {
+    "tag": {
+      "facets": { "anyOf": ["gnre"] }
+    }
   }
 }

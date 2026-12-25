@@ -17,7 +17,7 @@ use aoide_core::{
     util::clock::{OffsetDateTimeMs, UtcDateTimeMs},
 };
 use aoide_core_api::{
-    filter::{FilterModifier, StringPredicate},
+    filter::StringPredicate,
     tag::search::{FacetsFilter, Filter as TagFilter},
     track::search::{Filter as TrackFilter, Scope, TitlePhraseFilter},
 };
@@ -134,7 +134,6 @@ fn filter_plain_tags() -> TestResult<()> {
     let mut db = crate::Connection::new(&mut db);
     let collection_id = create_single_track_collection_with_tags(&mut db)?;
     let filter = TrackFilter::Tag(TagFilter {
-        modifier: None,
         facets: Some(FacetsFilter::AnyOf(vec![FacetKey::unfaceted()])),
         label: Some(StringPredicate::StartsWith("Tag\\".into())),
         score: None,
@@ -150,7 +149,6 @@ fn filter_plain_tags() -> TestResult<()> {
         )?
     );
     let filter = TrackFilter::Tag(TagFilter {
-        modifier: None,
         facets: Some(FacetsFilter::NoneOf(vec![FACET_ID_COMMENT.into()])),
         label: Some(StringPredicate::StartsWith("tag\\".into())),
         score: None,
@@ -166,7 +164,6 @@ fn filter_plain_tags() -> TestResult<()> {
         )?
     );
     let filter = TrackFilter::Tag(TagFilter {
-        modifier: None,
         facets: None,
         label: Some(StringPredicate::StartsNotWith("tag\\".into())),
         score: None,
@@ -183,7 +180,6 @@ fn filter_plain_tags() -> TestResult<()> {
     );
     for i in 1..10 {
         let filter = TrackFilter::Tag(TagFilter {
-            modifier: None,
             facets: None,
             label: Some(StringPredicate::EndsWith(format!("\\{i}").into())),
             score: None,
@@ -199,7 +195,6 @@ fn filter_plain_tags() -> TestResult<()> {
             )?
         );
         let filter = TrackFilter::Tag(TagFilter {
-            modifier: None,
             facets: None,
             label: Some(StringPredicate::EndsNotWith(format!("\\{i}").into())),
             score: None,
@@ -262,7 +257,6 @@ fn search_title_phrase() -> TestResult<()> {
             collection_id,
             &Default::default(),
             Some(&TrackFilter::TitlePhrase(TitlePhraseFilter {
-                modifier: None,
                 scope: Some(Scope::Album),
                 kinds: Default::default(),
                 name_terms: vec!["aA".into(), "EEee".into()],
@@ -278,7 +272,6 @@ fn search_title_phrase() -> TestResult<()> {
             collection_id,
             &Default::default(),
             Some(&TrackFilter::TitlePhrase(TitlePhraseFilter {
-                modifier: None,
                 scope: Some(Scope::Track),
                 kinds: Default::default(),
                 name_terms: vec!["Ää".into(), "ÉéÈè".into()],
@@ -294,7 +287,6 @@ fn search_title_phrase() -> TestResult<()> {
             collection_id,
             &Default::default(),
             Some(&TrackFilter::TitlePhrase(TitlePhraseFilter {
-                modifier: None,
                 scope: Some(Scope::Track),
                 kinds: Default::default(),
                 name_terms: vec!["aA".into(), "EEee".into()],
@@ -428,11 +420,10 @@ fn find_tracks_with_missing_genre_tag() -> TestResult<()> {
     let mut db = crate::Connection::new(&mut db);
     let fixture = TracksWithGenreTagsFixture::new(&mut db)?;
 
-    let filter = TrackFilter::Tag(TagFilter {
+    let filter = TrackFilter::Not(Box::new(TrackFilter::Tag(TagFilter {
         facets: Some(FacetsFilter::AnyOf(vec![FACET_ID_GENRE.into()])),
-        modifier: Some(FilterModifier::Complement),
         ..Default::default()
-    });
+    })));
     let mut entities = Vec::new();
     db.search_tracks(
         fixture.collection_id,

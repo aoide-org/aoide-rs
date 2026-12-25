@@ -3,7 +3,7 @@
 
 use aoide_core::tag::FacetKey;
 
-use crate::filter::{FilterModifier, NumericPredicate, StringPredicate};
+use crate::filter::{NumericPredicate, StringPredicate};
 
 /// Filter by facets.
 ///
@@ -19,8 +19,6 @@ pub enum FacetsFilter {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
-    pub modifier: Option<FilterModifier>,
-
     pub facets: Option<FacetsFilter>,
 
     pub label: Option<StringPredicate<'static>>,

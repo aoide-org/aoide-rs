@@ -5,11 +5,6 @@ use std::borrow::Cow;
 
 use aoide_core::util::clock::OffsetDateTimeMs;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum FilterModifier {
-    Complement,
-}
-
 /// Predicates for matching strings
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StringPredicate<'s> {
@@ -45,12 +40,6 @@ impl<'s> StringPredicate<'s> {
             Self::Prefix(inner) => Self::Prefix(Cow::Borrowed(inner)),
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StringFilter<'s> {
-    pub modifier: Option<FilterModifier>,
-    pub value: Option<StringPredicate<'s>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

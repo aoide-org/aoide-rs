@@ -20,7 +20,7 @@ use aoide_core::{
 };
 use aoide_core_api::{
     SortDirection,
-    filter::{FilterModifier, NumericPredicate, ScalarPredicate, StringFilter},
+    filter::{NumericPredicate, ScalarPredicate, StringPredicate},
     tag::search::{FacetsFilter, Filter as TagFilter},
     track::search::{
         ActorPhraseFilter, ConditionFilter, DateTimeField, DateTimeFieldFilter,
@@ -204,18 +204,6 @@ fn build_phrase_field_filter_expression(
         };
     }
     or_expression
-}
-
-/// Builds a boxed filter expression from a subselect of track ids.
-macro_rules! track_id_filter_expression {
-    ($subselect:expr, $modifier:expr) => {
-        match $modifier {
-            None => Box::new(view_track_search::row_id.eq_any($subselect)),
-            Some(FilterModifier::Complement) => {
-                Box::new(view_track_search::row_id.ne_all($subselect))
-            }
-        }
-    };
 }
 
 /// Builds a boxed filter expression from a [`ScalarPredicate`].
@@ -419,7 +407,6 @@ fn select_track_ids_matching_tag_filter(
     let mut select = track_tag::table.select(track_tag::track_id).into_boxed();
 
     let TagFilter {
-        modifier: _,
         facets,
         label,
         score,
@@ -516,28 +503,22 @@ fn select_track_ids_matching_tag_filter(
 }
 
 fn build_tag_filter_expression(filter: &TagFilter) -> TrackSearchExpressionBoxed<'_> {
-    track_id_filter_expression!(
-        select_track_ids_matching_tag_filter(filter),
-        filter.modifier
-    )
+    Box::new(view_track_search::row_id.eq_any(select_track_ids_matching_tag_filter(filter)))
 }
 
 fn build_cue_label_filter_expression<'a>(
-    filter: &StringFilter<'_>,
+    label: Option<&StringPredicate<'_>>,
 ) -> TrackSearchExpressionBoxed<'a> {
-    track_id_filter_expression!(
-        select_track_ids_matching_cue_filter(filter),
-        filter.modifier
-    )
+    Box::new(view_track_search::row_id.eq_any(select_track_ids_matching_cue_label(label)))
 }
 
-fn select_track_ids_matching_cue_filter<'db>(
-    filter: &StringFilter<'_>,
+fn select_track_ids_matching_cue_label<'db>(
+    label: Option<&StringPredicate<'_>>,
 ) -> track_cue::BoxedQuery<'db, DbBackend, sql_types::BigInt> {
     let mut select = track_cue::table.select(track_cue::track_id).into_boxed();
 
     // Filter cue labels
-    if let Some(label) = &filter.value
+    if let Some(label) = label
         && let Some((val, cmp, dir)) = decompose_string_predicate(label)
     {
         select = filter_string_column!(select, track_cue::label, val, cmp, dir);
@@ -571,7 +552,6 @@ fn select_track_ids_matching_actor_filter(
         .into_boxed();
 
     let ActorPhraseFilter {
-        modifier: _,
         scope,
         roles,
         kinds,
@@ -621,10 +601,7 @@ fn select_track_ids_matching_actor_filter(
 }
 
 fn build_actor_filter_expression(filter: &ActorPhraseFilter) -> TrackSearchExpressionBoxed<'_> {
-    track_id_filter_expression!(
-        select_track_ids_matching_actor_filter(filter),
-        filter.modifier
-    )
+    Box::new(view_track_search::row_id.eq_any(select_track_ids_matching_actor_filter(filter)))
 }
 
 fn select_track_ids_matching_title_filter(
@@ -635,7 +612,6 @@ fn select_track_ids_matching_title_filter(
         .into_boxed();
 
     let TitlePhraseFilter {
-        modifier: _,
         scope,
         kinds,
         name_terms,
@@ -672,10 +648,7 @@ fn select_track_ids_matching_title_filter(
 }
 
 fn build_title_filter_expression(filter: &TitlePhraseFilter) -> TrackSearchExpressionBoxed<'_> {
-    track_id_filter_expression!(
-        select_track_ids_matching_title_filter(filter),
-        filter.modifier
-    )
+    Box::new(view_track_search::row_id.eq_any(select_track_ids_matching_title_filter(filter)))
 }
 
 pub(crate) fn build_filter_expression(filter: &TrackFilter) -> TrackSearchExpressionBoxed<'_> {
@@ -686,7 +659,7 @@ pub(crate) fn build_filter_expression(filter: &TrackFilter) -> TrackSearchExpres
         DateTime(filter) => build_datetime_field_filter_expression(filter),
         Condition(filter) => build_condition_filter_expression(*filter),
         Tag(filter) => build_tag_filter_expression(filter),
-        CueLabel(filter) => build_cue_label_filter_expression(filter),
+        CueLabel(label) => build_cue_label_filter_expression(label.as_ref()),
         AnyTrackUid(any_track_uid) => build_any_track_uid_filter_expression(any_track_uid),
         AnyPlaylistUid(any_playlist_uid) => {
             build_any_playlist_uid_filter_expression(any_playlist_uid)

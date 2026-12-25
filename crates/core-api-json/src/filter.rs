@@ -9,33 +9,14 @@ mod _inner {
     pub(super) use crate::_inner::filter::*;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "frontend", derive(Serialize))]
 #[cfg_attr(feature = "backend", derive(Deserialize))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum FilterModifier {
+    /// Negates the filter.
     Complement,
-}
-
-#[cfg(feature = "backend")]
-impl From<FilterModifier> for _inner::FilterModifier {
-    fn from(from: FilterModifier) -> Self {
-        use FilterModifier as From;
-        match from {
-            From::Complement => Self::Complement,
-        }
-    }
-}
-
-#[cfg(feature = "frontend")]
-impl From<_inner::FilterModifier> for FilterModifier {
-    fn from(from: _inner::FilterModifier) -> Self {
-        use _inner::FilterModifier as From;
-        match from {
-            From::Complement => Self::Complement,
-        }
-    }
 }
 
 /// Predicates for matching strings
@@ -135,31 +116,12 @@ impl WithTokensQueryParams {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct StringFilter {
+    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modifier: Option<FilterModifier>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<StringPredicate>,
-}
-
-#[cfg(feature = "backend")]
-impl From<StringFilter> for _inner::StringFilter<'static> {
-    fn from(from: StringFilter) -> Self {
-        Self {
-            modifier: from.modifier.map(Into::into),
-            value: from.value.map(Into::into),
-        }
-    }
-}
-
-#[cfg(feature = "frontend")]
-impl From<_inner::StringFilter<'static>> for StringFilter {
-    fn from(from: _inner::StringFilter<'static>) -> Self {
-        Self {
-            modifier: from.modifier.map(Into::into),
-            value: from.value.map(Into::into),
-        }
-    }
 }
 
 #[derive(Debug)]
