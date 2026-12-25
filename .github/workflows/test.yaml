@@ -49,6 +49,11 @@ jobs:
 
     runs-on: ${{ matrix.runner_os }}
 
+    env:
+      # The file collection app depends on ALSA for audio playback (rodio -> cpal -> alsa-sys).
+      # The system library is only available for the GNU target and not for musl targets.
+      WORKSPACE_ARGS: --workspace ${{ contains(matrix.target, '-linux-musl') && '--exclude aoide-file-collection-app' || '' }}
+
     steps:
       - name: Install Rust toolchains for both native target and WASM
         uses: dtolnay/rust-toolchain@master
@@ -168,23 +173,25 @@ jobs:
           --manifest-path websrv/Cargo.toml
 
       - name: Check aoide-file-collection-app
+        # Requires ALSA, see above.
+        if: ${{ !contains(matrix.target, '-linux-musl') }}
         run: >-
           cargo check --locked --all-targets --all-features
           --manifest-path file-collection-app/Cargo.toml
 
       - name: Build tests with all features enabled
         run: >-
-          cargo test --locked --workspace --all-features
+          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
           --no-run
 
       - name: Run tests with all features enabled
         if: matrix.target != 'aarch64-pc-windows-msvc'
         run: >-
-          cargo test --locked --workspace --all-features
+          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
           -- --nocapture --quiet
 
       - name: Run doctests with all features enabled (only on default target)
         if: matrix.target != 'aarch64-pc-windows-msvc'
         run: >-
-          cargo test --locked --workspace --all-features
+          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
           --doc
