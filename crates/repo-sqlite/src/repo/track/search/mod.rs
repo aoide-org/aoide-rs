@@ -442,16 +442,14 @@ fn select_track_ids_matching_tag_filter(
     if let Some(label) = label
         && let Some((val, cmp, dir)) = decompose_string_predicate(label)
     {
-        select = filter_string_column!(select, track_tag::label, val, cmp, dir);
-        if cmp == StringCompare::Equals {
-            select = if dir {
-                // Exclude tags without a label.
-                select.filter(track_tag::label.is_not_null())
-            } else {
-                // Include tags without a label.
-                select.or_filter(track_tag::label.is_null())
-            };
-        }
+        select = if cmp == StringCompare::Equals && !dir {
+            // Include tags without a label. Both conditions must be combined into
+            // a single filter, because `or_filter()` would bypass the facet filter.
+            select.filter(track_tag::label.ne(val).or(track_tag::label.is_null()))
+        } else {
+            // Implicitly excludes tags without a label.
+            filter_string_column!(select, track_tag::label, val, cmp, dir)
+        };
     }
 
     // Filter tag score

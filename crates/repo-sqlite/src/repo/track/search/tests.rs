@@ -59,8 +59,32 @@ impl<H, R> ReservableRecordCollector for DummyCollector<H, R> {
     fn reserve(&mut self, _additional: usize) {}
 }
 
-fn create_single_track_collection_with_tags(
+fn create_single_track_collection_with_plain_tags(
     db: &mut crate::Connection<'_>,
+) -> TestResult<CollectionId> {
+    let plain_tags = (1..10)
+        .flat_map(|i| {
+            [
+                PlainTag {
+                    label: Some(Label::from_unchecked(format!("Tag\\{i}"))),
+                    score: Default::default(),
+                },
+                PlainTag {
+                    label: Some(Label::from_unchecked(format!("tag\\{i}"))),
+                    score: Default::default(),
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    create_single_track_collection(
+        db,
+        [(FacetKey::unfaceted(), plain_tags)].into_iter().collect(),
+    )
+}
+
+fn create_single_track_collection(
+    db: &mut crate::Connection<'_>,
+    tags: TagsMap<'static>,
 ) -> TestResult<CollectionId> {
     let collection = Collection {
         title: "Collection".into(),
@@ -99,24 +123,7 @@ fn create_single_track_collection_with_tags(
     track.set_track_title("ÄäÖöÜüÉéÈè".to_owned());
     // Album title with ASCII characters.
     track.set_album_title("AaOoUuEeEe".to_owned());
-    let plain_tags = (1..10)
-        .flat_map(|i| {
-            [
-                PlainTag {
-                    label: Some(Label::from_unchecked(format!("Tag\\{i}"))),
-                    score: Default::default(),
-                },
-                PlainTag {
-                    label: Some(Label::from_unchecked(format!("tag\\{i}"))),
-                    score: Default::default(),
-                },
-            ]
-        })
-        .collect::<Vec<_>>();
-    track.tags = [(FacetKey::unfaceted(), plain_tags)]
-        .into_iter()
-        .collect::<TagsMap<'_>>()
-        .canonicalize_into();
+    track.tags = tags.canonicalize_into();
     let entity_body = TrackBody {
         track,
         updated_at: created_at,
@@ -132,7 +139,7 @@ fn create_single_track_collection_with_tags(
 fn filter_plain_tags() -> TestResult<()> {
     let mut db = establish_connection()?;
     let mut db = crate::Connection::new(&mut db);
-    let collection_id = create_single_track_collection_with_tags(&mut db)?;
+    let collection_id = create_single_track_collection_with_plain_tags(&mut db)?;
     let filter = TrackFilter::Tag(TagFilter {
         facets: Some(FacetsFilter::AnyOf(vec![FacetKey::unfaceted()])),
         label: Some(StringPredicate::StartsWith("Tag\\".into())),
@@ -214,10 +221,45 @@ fn filter_plain_tags() -> TestResult<()> {
 }
 
 #[test]
+fn negated_label_filter_respects_facets_of_tags_without_label() -> TestResult<()> {
+    let mut db = establish_connection()?;
+    let mut db = crate::Connection::new(&mut db);
+    let tag_without_label = PlainTag {
+        label: None,
+        score: Default::default(),
+    };
+    let collection_id = create_single_track_collection(
+        &mut db,
+        [(FACET_ID_COMMENT.into(), vec![tag_without_label])]
+            .into_iter()
+            .collect(),
+    )?;
+    for (facet, expected_count) in [(FACET_ID_COMMENT, 1), (FACET_ID_GENRE, 0)] {
+        let filter = TrackFilter::Tag(TagFilter {
+            facets: Some(FacetsFilter::AnyOf(vec![facet.into()])),
+            label: Some(StringPredicate::EqualsNot("label".into())),
+            score: None,
+        });
+        assert_eq!(
+            expected_count,
+            db.search_tracks(
+                collection_id,
+                &Default::default(),
+                Some(&filter),
+                Default::default(),
+                &mut DummyCollector::new(),
+            )?,
+            "{facet}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn count_plain_tag_labels() -> TestResult<()> {
     let mut db = establish_connection()?;
     let mut db = crate::Connection::new(&mut db);
-    let collection_id = create_single_track_collection_with_tags(&mut db)?;
+    let collection_id = create_single_track_collection_with_plain_tags(&mut db)?;
     let expected_labels = (1..10)
         .flat_map(|i| [format!("Tag\\{i}"), format!("tag\\{i}")])
         .sorted()
@@ -249,7 +291,7 @@ fn count_plain_tag_labels() -> TestResult<()> {
 fn search_title_phrase() -> TestResult<()> {
     let mut db = establish_connection()?;
     let mut db = crate::Connection::new(&mut db);
-    let collection_id = create_single_track_collection_with_tags(&mut db)?;
+    let collection_id = create_single_track_collection_with_plain_tags(&mut db)?;
     // Case-insensitive ASCII search.
     assert_eq!(
         1,
