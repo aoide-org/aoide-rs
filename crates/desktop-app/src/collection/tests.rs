@@ -162,3 +162,81 @@ async fn outdated_result_of_loading_should_be_ignored_while_another_task_is_pend
     ));
     running_task.abort();
 }
+
+async fn restore_denying_nested_music_dirs(
+    env: &Environment,
+    music_dir: DirPath<'static>,
+    restore_entity: RestoreEntityStrategy,
+) -> State {
+    RestoringFromMusicDirectoryContext {
+        kind: None,
+        music_dir,
+        restore_entity,
+        nested_music_dirs: NestedMusicDirectoriesStrategy::Deny,
+    }
+    .restore(env)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restoring_without_nested_collections_should_not_report_a_conflict() {
+    let env = commission_environment();
+    let music_dir = DirPath::from_owned(MUSIC_DIR.into());
+
+    let state =
+        restore_denying_nested_music_dirs(&env, music_dir.clone(), RestoreEntityStrategy::Load)
+            .await;
+    assert!(matches!(
+        state,
+        State::RestoringFromMusicDirectory {
+            state: RestoringFromMusicDirectoryState::Finished(
+                RestoringFromMusicDirectoryFinishedState::Failed {
+                    error: RestoringFromMusicDirectoryError::EntityNotFound,
+                },
+            ),
+            ..
+        }
+    ));
+
+    let state = restore_denying_nested_music_dirs(
+        &env,
+        music_dir.clone(),
+        RestoreEntityStrategy::LoadOrCreateNew,
+    )
+    .await;
+    assert!(state.is_ready());
+    assert_eq!(Some(music_dir), state.music_dir());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restoring_with_nested_collections_should_report_a_conflict() {
+    let env = commission_environment();
+    let music_dir = Path::new(MUSIC_DIR);
+    let nested = restore_denying_nested_music_dirs(
+        &env,
+        DirPath::from_owned(music_dir.join("nested")),
+        RestoreEntityStrategy::LoadOrCreateNew,
+    )
+    .await;
+    assert!(nested.is_ready());
+
+    let state = restore_denying_nested_music_dirs(
+        &env,
+        DirPath::from_owned(music_dir.to_path_buf()),
+        RestoreEntityStrategy::LoadOrCreateNew,
+    )
+    .await;
+    let State::RestoringFromMusicDirectory {
+        state:
+            RestoringFromMusicDirectoryState::Finished(
+                RestoringFromMusicDirectoryFinishedState::NestedDirectoriesConflict { candidates },
+            ),
+        ..
+    } = state
+    else {
+        panic!("unexpected state: {state:?}");
+    };
+    assert_eq!(1, candidates.len());
+    assert_eq!(nested.entity_uid(), Some(&candidates[0].entity.hdr.uid));
+}

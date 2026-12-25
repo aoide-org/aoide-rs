@@ -219,10 +219,14 @@ impl RestoringFromMusicDirectoryContext {
                 None,
             )
             .await?;
-            let state = RestoringFromMusicDirectoryState::Finished(
-                RestoringFromMusicDirectoryFinishedState::NestedDirectoriesConflict { candidates },
-            );
-            return Ok(State::RestoringFromMusicDirectory { context, state });
+            if !candidates.is_empty() {
+                let state = RestoringFromMusicDirectoryState::Finished(
+                    RestoringFromMusicDirectoryFinishedState::NestedDirectoriesConflict {
+                        candidates,
+                    },
+                );
+                return Ok(State::RestoringFromMusicDirectory { context, state });
+            }
         }
         // No matching entity found.
         match context.restore_entity {
