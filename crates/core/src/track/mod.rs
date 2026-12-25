@@ -360,6 +360,14 @@ pub type EntityHeader = EntityHeaderTyped<EntityType>;
 
 pub type Entity = crate::entity::Entity<EntityType, EntityBody, TrackInvalidity>;
 
+impl Entity {
+    /// Check if the current revision has been synchronized with the media source.
+    #[must_use]
+    pub fn is_synchronized(&self) -> bool {
+        self.body.last_synchronized_rev == Some(self.hdr.rev)
+    }
+}
+
 ///////////////////////////////////////////////////////////////////////
 // PlayCounter
 ///////////////////////////////////////////////////////////////////////

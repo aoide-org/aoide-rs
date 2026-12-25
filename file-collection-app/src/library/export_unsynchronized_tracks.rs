@@ -3,8 +3,6 @@
 
 //! Write the metadata of all unsynchronized tracks into their files.
 
-use std::sync::Arc;
-
 use aoide::{
     CollectionUid,
     backend_embedded::batch::export_unsynchronized_tracks::export_unsynchronized_tracks,
@@ -86,33 +84,15 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let result = count_unsynchronized_tracks(env.db_gatekeeper(), collection_uid).await;
-                drop(
-                    event_emitter
-                        .emit_event(Event::UnsynchronizedTracksCounted { request_id, result }),
-                );
-            }
-        });
-        ActionEffect::MaybeChanged
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let result = count_unsynchronized_tracks(env.db_gatekeeper(), collection_uid).await;
+            Event::UnsynchronizedTracksCounted { request_id, result }
+        })
     }
 
     /// Abort the pending task after the current track has been written.
     pub fn export_unsynchronized_tracks_abort(&self) -> ActionEffect {
         self.abort_batch_task(BatchTaskKind::ExportUnsynchronizedTracks)
-    }
-
-    pub(crate) fn export_unsynchronized_tracks_finished(
-        &mut self,
-        task_id: BatchTaskId,
-    ) -> ActionEffect {
-        self.batch_task_finished(task_id)
     }
 }
 

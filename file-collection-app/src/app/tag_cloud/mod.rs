@@ -16,12 +16,12 @@ use itertools::Itertools as _;
 
 use aoide::TrackUid;
 
-use crate::library::ui::{CustomTagsDelta, MultiTrackEdit, MultiTrackFields, TrackListItem};
+use crate::library::ui::{CustomTagsDelta, MultiTrackFields, TrackListItem};
 
 use super::{
-    MessageSender, PendingRequest, TagCloudAction, TrackEditAction, TrackSelection,
+    MessageSender, PendingRequest, TagCloudAction, TrackSelection,
     render::{drop_target_stroke, help_icon, paint_dragged_text},
-    track_list::{paint_bubble, paint_bubble_with_font},
+    track_list::{paint_bubble, paint_bubble_with_font, send_track_edit},
 };
 
 const WINDOW_ID: &str = "tag-cloud";
@@ -239,13 +239,12 @@ impl TagEditing<'_> {
             let Some(delta) = tags_delta(tags, add, remove) else {
                 continue;
             };
-            match MultiTrackEdit::new(MultiTrackFields::default(), delta) {
-                Ok(edit) => msg_tx.send_action(TrackEditAction::Apply {
-                    entity_uid: entity_uid.clone(),
-                    edit: Box::new(edit),
-                }),
-                Err(errors) => log::error!("Invalid edit of track {entity_uid}: {errors:?}"),
-            }
+            send_track_edit(
+                msg_tx,
+                entity_uid.clone(),
+                MultiTrackFields::default(),
+                delta,
+            );
         }
     }
 }

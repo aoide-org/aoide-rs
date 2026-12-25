@@ -8,7 +8,10 @@ use egui::{
     Panel, RichText, ScrollArea, TextEdit, Ui, scroll_area::ScrollSource,
 };
 
-use aoide::{TrackUid, backend_embedded::batch::synchronize_collection_vfs};
+use aoide::{
+    TrackUid, backend_embedded::batch::synchronize_collection_vfs, media::content::ContentPath,
+    track::EntityHeader as TrackEntityHeader,
+};
 
 use crate::library::{
     export_unsynchronized_tracks, revert_unsynchronized_tracks,
@@ -531,53 +534,45 @@ fn render_central_panel(
             last_progress,
             final_outcome,
         } => {
-            ScrollArea::both()
-                .scroll_source(ScrollSource::ALL)
-                .show(ui, |ui| {
-                    render_music_dir_sync(ui, last_progress.as_ref(), final_outcome.as_ref());
-                });
+            task_scroll_area().show(ui, |ui| {
+                render_music_dir_sync(ui, last_progress.as_ref(), final_outcome.as_ref());
+            });
         }
         ModelMode::ExportUnsynchronizedTracks {
             task_id: _,
             last_progress,
             final_outcome,
         } => {
-            ScrollArea::both()
-                .scroll_source(ScrollSource::ALL)
-                .show(ui, |ui| {
-                    render_export_unsynchronized_tracks(
-                        ui,
-                        last_progress.as_ref(),
-                        final_outcome.as_ref(),
-                    );
-                });
+            task_scroll_area().show(ui, |ui| {
+                render_export_unsynchronized_tracks(
+                    ui,
+                    last_progress.as_ref(),
+                    final_outcome.as_ref(),
+                );
+            });
         }
         ModelMode::RevertUnsynchronizedTracks {
             task_id: _,
             last_progress,
             final_outcome,
         } => {
-            ScrollArea::both()
-                .scroll_source(ScrollSource::ALL)
-                .show(ui, |ui| {
-                    render_revert_unsynchronized_tracks(
-                        ui,
-                        last_progress.as_ref(),
-                        final_outcome.as_ref(),
-                    );
-                });
+            task_scroll_area().show(ui, |ui| {
+                render_revert_unsynchronized_tracks(
+                    ui,
+                    last_progress.as_ref(),
+                    final_outcome.as_ref(),
+                );
+            });
         }
         ModelMode::MusicDirList {
             content_paths_with_count,
         } => {
-            ScrollArea::both()
-                .scroll_source(ScrollSource::ALL)
-                .show(ui, |ui| {
-                    for (content_path, count) in content_paths_with_count {
-                        // Display absolute paths. Otherwise the root folder would become an empty string.
-                        ui.label(format!("/{content_path} ({count})"));
-                    }
-                });
+            task_scroll_area().show(ui, |ui| {
+                for (content_path, count) in content_paths_with_count {
+                    // Display absolute paths. Otherwise the root folder would become an empty string.
+                    ui.label(format!("/{content_path} ({count})"));
+                }
+            });
         }
     }
 }
@@ -809,6 +804,29 @@ pub(super) fn render_music_dir_sync(
     }
 }
 
+/// The output of tasks could be both long and wide.
+fn task_scroll_area() -> ScrollArea {
+    ScrollArea::both().scroll_source(ScrollSource::ALL)
+}
+
+fn render_failed_tracks(
+    ui: &mut Ui,
+    label: &str,
+    failed: &[(TrackEntityHeader, ContentPath<'static>, String)],
+) {
+    if failed.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(label);
+    for (_, content_path, error) in failed {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("/{content_path}: {error}"),
+        );
+    }
+}
+
 pub(super) fn render_export_unsynchronized_tracks(
     ui: &mut Ui,
     last_progress: Option<&export_unsynchronized_tracks::Progress>,
@@ -861,16 +879,7 @@ pub(super) fn render_export_unsynchronized_tracks(
             ui.label(format!("/{content_path}"));
         }
     }
-    if !failed.is_empty() {
-        ui.separator();
-        ui.label("Failed:");
-        for (_, content_path, error) in failed {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("/{content_path}: {error}"),
-            );
-        }
-    }
+    render_failed_tracks(ui, "Failed:", failed);
 }
 
 pub(super) fn render_revert_unsynchronized_tracks(
@@ -916,16 +925,7 @@ pub(super) fn render_revert_unsynchronized_tracks(
         reverted = reverted.len(),
         failed = failed.len(),
     ));
-    if !failed.is_empty() {
-        ui.separator();
-        ui.label("Failed, these tracks remain modified:");
-        for (_, content_path, error) in failed {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("/{content_path}: {error}"),
-            );
-        }
-    }
+    render_failed_tracks(ui, "Failed, these tracks remain modified:", failed);
 }
 
 /// Title of the current task view with a button for aborting or leaving it.
@@ -935,72 +935,55 @@ fn render_task_header(
     mode: &ModelMode,
     library: &crate::library::CurrentState<'_>,
 ) {
-    const DISMISS_HOVER_TEXT: &str = "Clear output and return to track search.";
-    let (title, text, hover_text, action): (_, _, _, Action) = match mode {
+    let (title, abort, dismiss): (_, Option<(_, Action)>, Action) = match mode {
         ModelMode::TrackSearch(_) => {
             // Not a task.
             return;
         }
-        ModelMode::MusicDirSync { .. } => {
-            let title = "Synchronize music directory";
-            if library.could_abort_synchronize_music_dir_task() {
+        ModelMode::MusicDirSync { .. } => (
+            "Synchronize music directory",
+            library.could_abort_synchronize_music_dir_task().then(|| {
                 (
-                    title,
-                    "Abort",
                     "Stop the current synchronization task.",
                     MediaTrackerSyncAction::AbortPendingTask.into(),
                 )
-            } else {
+            }),
+            MediaTrackerSyncAction::Finish.into(),
+        ),
+        ModelMode::ExportUnsynchronizedTracks { .. } => (
+            "Write files",
+            library.could_abort_export_unsynchronized_tracks().then(|| {
                 (
-                    title,
-                    "Dismiss",
-                    DISMISS_HOVER_TEXT,
-                    MediaTrackerSyncAction::Finish.into(),
-                )
-            }
-        }
-        ModelMode::ExportUnsynchronizedTracks { .. } => {
-            let title = "Write files";
-            if library.could_abort_export_unsynchronized_tracks() {
-                (
-                    title,
-                    "Abort",
                     "Stop writing files after the current file.",
                     ExportUnsynchronizedTracksAction::AbortPendingTask.into(),
                 )
-            } else {
+            }),
+            ExportUnsynchronizedTracksAction::Finish.into(),
+        ),
+        ModelMode::RevertUnsynchronizedTracks { .. } => (
+            "Revert tracks",
+            library.could_abort_revert_unsynchronized_tracks().then(|| {
                 (
-                    title,
-                    "Dismiss",
-                    DISMISS_HOVER_TEXT,
-                    ExportUnsynchronizedTracksAction::Finish.into(),
-                )
-            }
-        }
-        ModelMode::RevertUnsynchronizedTracks { .. } => {
-            let title = "Revert tracks";
-            if library.could_abort_revert_unsynchronized_tracks() {
-                (
-                    title,
-                    "Abort",
                     "Stop reverting after the current track.",
                     RevertUnsynchronizedTracksAction::AbortPendingTask.into(),
                 )
-            } else {
-                (
-                    title,
-                    "Dismiss",
-                    DISMISS_HOVER_TEXT,
-                    RevertUnsynchronizedTracksAction::Finish.into(),
-                )
-            }
-        }
+            }),
+            RevertUnsynchronizedTracksAction::Finish.into(),
+        ),
         ModelMode::MusicDirList { .. } => (
             "Music directory list",
-            "Dismiss",
-            DISMISS_HOVER_TEXT,
+            None,
             MediaTrackerDirListAction::CloseView.into(),
         ),
+    };
+    let (text, hover_text, action) = if let Some((hover_text, action)) = abort {
+        ("Abort", hover_text, action)
+    } else {
+        (
+            "Dismiss",
+            "Clear output and return to track search.",
+            dismiss,
+        )
     };
     ui.horizontal(|ui| {
         ui.heading(title);

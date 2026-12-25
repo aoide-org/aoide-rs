@@ -252,9 +252,8 @@ async fn find_local_tracks(
             let ContentMetadata::Audio(audio_metadata) = &track.media_source.content.metadata;
             let duration = audio_metadata
                 .duration
-                .map(|duration| duration.value() / 1000.0)
-                .filter(|secs| secs.is_finite() && *secs > 0.0)
-                .map(Duration::from_secs_f64);
+                .and_then(|duration| Duration::try_from(duration).ok())
+                .filter(|duration| !duration.is_zero());
             local_tracks.push(LocalTrack {
                 artist: artist.to_owned(),
                 title: title.to_owned(),

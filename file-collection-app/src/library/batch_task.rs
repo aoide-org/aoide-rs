@@ -127,7 +127,7 @@ impl Library {
     /// Return to idle after the pending batch task has finished.
     ///
     /// Ignores previous tasks that have been aborted and replaced.
-    pub(super) fn batch_task_finished(&mut self, finished_id: BatchTaskId) -> ActionEffect {
+    pub(crate) fn batch_task_finished(&mut self, finished_id: BatchTaskId) -> ActionEffect {
         if !matches!(self.state, State::BatchTask { id, .. } if id == finished_id) {
             log::debug!("Ignoring finished batch task {finished_id:?}");
             return ActionEffect::Unchanged;

@@ -147,62 +147,41 @@ fn build_phrase_field_filter_expression(
     let like_expr = build_phrase_like_expr_escaped(filter.terms.iter().map(String::as_str));
 
     let mut or_expression = dummy_false_expression();
+    // Extends the expression if the field is selected. Without any
+    // terms only empty fields match.
+    macro_rules! or_field {
+        ($field:ident, $expr:expr, $($is_empty:expr),+) => {
+            if filter.fields.is_empty() || filter.fields.contains(&StringField::$field) {
+                or_expression = if let Some(like_expr) = &like_expr {
+                    Box::new(
+                        or_expression.or($expr
+                            .like(like_expr.clone())
+                            .escape(LIKE_ESCAPE_CHARACTER)),
+                    )
+                } else {
+                    Box::new(or_expression$(.or($is_empty))+)
+                };
+            }
+        };
+    }
     // media_source (join)
-    if filter.fields.is_empty() || filter.fields.contains(&StringField::ContentPath) {
-        or_expression = if let Some(like_expr) = &like_expr {
-            Box::new(
-                or_expression.or(view_track_search::content_link_path
-                    .like(like_expr.clone())
-                    .escape(LIKE_ESCAPE_CHARACTER)),
-            )
-        } else {
-            Box::new(
-                or_expression
-                    .or(view_track_search::content_link_path.is_null())
-                    .or(view_track_search::content_link_path.eq(String::default())),
-            )
-        };
-    }
-    if filter.fields.is_empty() || filter.fields.contains(&StringField::ContentType) {
-        or_expression = if let Some(like_expr) = &like_expr {
-            Box::new(
-                or_expression.or(view_track_search::content_type
-                    .like(like_expr.clone())
-                    .escape(LIKE_ESCAPE_CHARACTER)),
-            )
-        } else {
-            Box::new(
-                or_expression
-                    .or(view_track_search::content_type.is_null())
-                    .or(view_track_search::content_type.eq(String::default())),
-            )
-        };
-    }
+    or_field!(
+        ContentPath,
+        view_track_search::content_link_path,
+        view_track_search::content_link_path.is_null(),
+        view_track_search::content_link_path.eq(String::default())
+    );
+    or_field!(
+        ContentType,
+        view_track_search::content_type,
+        view_track_search::content_type.is_null(),
+        view_track_search::content_type.eq(String::default())
+    );
     // track (join)
-    if filter.fields.is_empty() || filter.fields.contains(&StringField::Copyright) {
-        let copyright_not_null = ifnull(view_track_search::copyright, "");
-        or_expression = if let Some(like_expr) = &like_expr {
-            Box::new(
-                or_expression.or(copyright_not_null
-                    .like(like_expr.clone())
-                    .escape(LIKE_ESCAPE_CHARACTER)),
-            )
-        } else {
-            Box::new(or_expression.or(copyright_not_null.eq("")))
-        };
-    }
-    if filter.fields.is_empty() || filter.fields.contains(&StringField::Publisher) {
-        let publisher_not_null = ifnull(view_track_search::publisher, "");
-        or_expression = if let Some(like_expr) = &like_expr {
-            Box::new(
-                or_expression.or(publisher_not_null
-                    .like(like_expr.clone())
-                    .escape(LIKE_ESCAPE_CHARACTER)),
-            )
-        } else {
-            Box::new(or_expression.or(publisher_not_null.eq("")))
-        };
-    }
+    let copyright_not_null = ifnull(view_track_search::copyright, "");
+    or_field!(Copyright, copyright_not_null, copyright_not_null.eq(""));
+    let publisher_not_null = ifnull(view_track_search::publisher, "");
+    or_field!(Publisher, publisher_not_null, publisher_not_null.eq(""));
     or_expression
 }
 

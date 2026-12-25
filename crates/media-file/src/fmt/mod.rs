@@ -1282,39 +1282,40 @@ pub(crate) fn export_track_to_tag(
                     .pic_type(pic_type)
                     .mime_type(mime_type)
                     .build();
-                match others {
-                    EditOtherEmbeddedArtworkImages::Keep => {
-                        tag.remove_picture_type(pic_type);
-                    }
-                    EditOtherEmbeddedArtworkImages::Remove => {
-                        while !tag.pictures().is_empty() {
-                            tag.remove_picture(tag.pictures().len() - 1);
-                        }
-                    }
-                }
+                remove_pictures(tag, pic_type, others);
                 tag.push_picture(picture);
             }
             EditEmbeddedArtworkImage::Remove(remove_embedded_artwork_image) => {
                 let RemoveEmbeddedArtworkImage { apic_type, others } =
                     remove_embedded_artwork_image;
-                let pic_type = picture_type_from_apic_type(apic_type);
+                remove_pictures(tag, picture_type_from_apic_type(apic_type), others);
                 match others {
                     EditOtherEmbeddedArtworkImages::Keep => {
-                        tag.remove_picture_type(pic_type);
                         if matches!(track.media_source.artwork, Some(Artwork::Embedded(EmbeddedArtwork { image: ArtworkImage { apic_type: old_apic_type, .. } })) if old_apic_type == apic_type)
                         {
                             track.media_source.artwork = None;
                         }
                     }
                     EditOtherEmbeddedArtworkImages::Remove => {
-                        while !tag.pictures().is_empty() {
-                            tag.remove_picture(tag.pictures().len() - 1);
-                        }
                         if matches!(track.media_source.artwork, Some(Artwork::Embedded(_))) {
                             track.media_source.artwork = None;
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Remove the pictures of the given type and optionally all others.
+fn remove_pictures(tag: &mut Tag, pic_type: PictureType, others: EditOtherEmbeddedArtworkImages) {
+    match others {
+        EditOtherEmbeddedArtworkImages::Keep => {
+            tag.remove_picture_type(pic_type);
+        }
+        EditOtherEmbeddedArtworkImages::Remove => {
+            while !tag.pictures().is_empty() {
+                tag.remove_picture(tag.pictures().len() - 1);
             }
         }
     }

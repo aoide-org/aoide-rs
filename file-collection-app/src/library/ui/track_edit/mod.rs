@@ -630,17 +630,14 @@ fn contains_tag_label(
     facet_id: Option<&TagFacetId>,
     label: Option<&TagLabel<'_>>,
 ) -> bool {
-    let candidates: &[PlainTag<'static>] = if let Some(facet_id) = facet_id {
-        tags.facets
-            .iter()
-            .find(|faceted_tags| faceted_tags.facet_id == *facet_id)
-            .map_or(&[], |faceted_tags| faceted_tags.tags.as_slice())
-    } else {
-        &tags.plain
+    let is_match = |tag: &PlainTag<'_>| {
+        tag.label.as_ref().map(TagLabel::as_str) == label.map(TagLabel::as_str)
     };
-    candidates
-        .iter()
-        .any(|tag| tag.label.as_ref().map(TagLabel::as_str) == label.map(TagLabel::as_str))
+    if let Some(facet_id) = facet_id {
+        tags.facet_tags(facet_id).any(is_match)
+    } else {
+        tags.plain.iter().any(is_match)
+    }
 }
 
 /// Properties to set for multiple tracks at once.

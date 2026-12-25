@@ -10,6 +10,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::settings_file::restore_or_default;
+
 const FILE_NAME: &str = "editor_settings.json";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,26 +42,11 @@ impl EditorSettings {
     /// yet or could not be restored.
     #[must_use]
     pub(crate) fn restore(settings_dir: &Path) -> Self {
-        let file_path = Self::file_path(settings_dir);
-        let json = match fs::read(&file_path) {
-            Ok(json) => json,
-            Err(err) => {
-                if err.kind() != io::ErrorKind::NotFound {
-                    log::warn!(
-                        "Failed to read editor settings from file '{file_path}': {err}",
-                        file_path = file_path.display(),
-                    );
-                }
-                return Self::default();
-            }
-        };
-        Self::from_json(&json).unwrap_or_else(|| {
-            log::warn!(
-                "Ignoring invalid editor settings in file '{file_path}'",
-                file_path = file_path.display(),
-            );
-            Self::default()
-        })
+        restore_or_default(
+            &Self::file_path(settings_dir),
+            "editor settings",
+            Self::from_json,
+        )
     }
 
     pub(crate) fn save(self, settings_dir: &Path) -> io::Result<()> {

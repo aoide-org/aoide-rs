@@ -11,6 +11,8 @@ use std::{
 use egui::{Color32, Context, Theme};
 use serde::{Deserialize, Serialize};
 
+use super::settings_file::restore_or_default;
+
 const FILE_NAME: &str = "view_settings.json";
 
 /// Font size relative to the default font size in percent.
@@ -63,26 +65,11 @@ impl ViewSettings {
     /// yet or could not be restored.
     #[must_use]
     pub(crate) fn restore(settings_dir: &Path) -> Self {
-        let file_path = Self::file_path(settings_dir);
-        let json = match fs::read(&file_path) {
-            Ok(json) => json,
-            Err(err) => {
-                if err.kind() != io::ErrorKind::NotFound {
-                    log::warn!(
-                        "Failed to read view settings from file '{file_path}': {err}",
-                        file_path = file_path.display(),
-                    );
-                }
-                return Self::default();
-            }
-        };
-        Self::from_json(&json).unwrap_or_else(|| {
-            log::warn!(
-                "Ignoring invalid view settings in file '{file_path}'",
-                file_path = file_path.display(),
-            );
-            Self::default()
-        })
+        restore_or_default(
+            &Self::file_path(settings_dir),
+            "view settings",
+            Self::from_json,
+        )
     }
 
     pub(crate) fn save(self, settings_dir: &Path) -> io::Result<()> {

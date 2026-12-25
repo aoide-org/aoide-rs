@@ -75,11 +75,4 @@ impl Library {
     pub fn revert_unsynchronized_tracks_abort(&self) -> ActionEffect {
         self.abort_batch_task(BatchTaskKind::RevertUnsynchronizedTracks)
     }
-
-    pub(crate) fn revert_unsynchronized_tracks_finished(
-        &mut self,
-        task_id: BatchTaskId,
-    ) -> ActionEffect {
-        self.batch_task_finished(task_id)
-    }
 }

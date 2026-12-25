@@ -78,8 +78,4 @@ impl Library {
     pub fn update_tracks_abort(&self) -> ActionEffect {
         self.abort_batch_task(BatchTaskKind::UpdateTracks)
     }
-
-    pub(crate) fn update_tracks_finished(&mut self, task_id: BatchTaskId) -> ActionEffect {
-        self.batch_task_finished(task_id)
-    }
 }

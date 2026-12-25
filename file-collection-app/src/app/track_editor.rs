@@ -21,16 +21,25 @@ use super::{
 #[derive(Debug)]
 pub(super) struct TrackEditorDraft {
     entity_hdr: EntityHeader,
+    /// The initial draft for detecting changes.
+    unmodified: TrackEditDraft,
     draft: TrackEditDraft,
 }
 
 impl TrackEditorDraft {
     #[must_use]
     fn new(entity: &TrackEntity) -> Self {
+        let unmodified = TrackEditDraft::from_track(&entity.body.track);
         Self {
             entity_hdr: entity.hdr.clone(),
-            draft: TrackEditDraft::from_track(&entity.body.track),
+            draft: unmodified.clone(),
+            unmodified,
         }
+    }
+
+    #[must_use]
+    fn is_modified(&self) -> bool {
+        self.draft != self.unmodified
     }
 
     #[cfg(test)]
@@ -44,7 +53,7 @@ impl TrackEditorDraft {
         let Some(track) = track_editor
             .entity()
             .map(|entity| &entity.body.track)
-            .filter(|track| self.draft.is_modified(track))
+            .filter(|_| self.is_modified())
         else {
             return DraftEdit::Unmodified;
         };
@@ -132,17 +141,20 @@ pub(super) fn render_track_editor_panel(
         }
     }
 
-    let (Some(entity), Some(TrackEditorDraft { draft, .. })) = (track_editor.entity(), draft)
-    else {
+    let (Some(entity), Some(draft)) = (track_editor.entity(), draft) else {
         return;
     };
-    let original_track = &entity.body.track;
-    let is_modified = draft.is_modified(original_track);
-    let is_synchronized = super::update::is_synchronized(entity);
+    let is_modified = draft.is_modified();
+    let TrackEditorDraft {
+        entity_hdr: _,
+        unmodified,
+        draft,
+    } = draft;
+    let is_synchronized = entity.is_synchronized();
     if !is_synchronized {
         ui.label("The file has not been written since the track has been modified.");
     }
-    let edited_track = draft.to_track(original_track);
+    let edited_track = draft.to_track(&entity.body.track);
     let errors = edited_track.as_ref().err().map_or(&[][..], Vec::as_slice);
 
     let editable = track_editor.could_save();
@@ -154,7 +166,7 @@ pub(super) fn render_track_editor_panel(
             is_modified,
             is_synchronized,
             write_file,
-            || *draft = TrackEditDraft::from_track(original_track),
+            || draft.clone_from(unmodified),
         );
         ui.separator();
         ScrollArea::vertical().show(ui, |ui| {
@@ -286,21 +298,29 @@ fn render_fields(ui: &mut Ui, draft: &mut TrackEditDraft, errors: &[TrackEditFie
 }
 
 /// Render a grid row with the field errors below the contents.
-fn field_row(
+pub(super) fn field_row(
     ui: &mut Ui,
     errors: &[TrackEditFieldError],
     label: &str,
     field: TrackEditField,
-    add_contents: &mut dyn FnMut(&mut Ui),
+    add_contents: impl FnOnce(&mut Ui),
 ) {
     ui.label(label);
     ui.vertical(|ui| {
         add_contents(ui);
-        for error in errors.iter().filter(|error| error.field == field) {
-            ui.colored_label(ui.visuals().error_fg_color, &error.message);
-        }
+        render_field_errors(ui, errors, field);
     });
     ui.end_row();
+}
+
+pub(super) fn render_field_errors(
+    ui: &mut Ui,
+    errors: &[TrackEditFieldError],
+    field: TrackEditField,
+) {
+    for error in errors.iter().filter(|error| error.field == field) {
+        ui.colored_label(ui.visuals().error_fg_color, &error.message);
+    }
 }
 
 pub(super) fn advisory_rating_combo_box(

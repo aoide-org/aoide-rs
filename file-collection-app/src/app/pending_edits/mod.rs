@@ -16,7 +16,7 @@ use egui::{Button, Context, Id, Modal, ScrollArea, Ui, ViewportCommand};
 use aoide::Track;
 
 use super::{
-    Model, ModelMode, PendingRequest, TrackSearchEdit, TrackSearchMode, UiData,
+    LibraryAction, Model, ModelMode, PendingRequest, TrackSearchEdit, TrackSearchMode, UiData,
     message::{
         ExportUnsynchronizedTracksAction, MessageSender, PendingEditsAction,
         RevertUnsynchronizedTracksAction,
@@ -509,35 +509,28 @@ fn render_close_dialog_buttons(
         {
             msg_tx.send_action(PendingEditsAction::CloseWithoutWriting);
         }
+        let abort: Option<(_, LibraryAction)> = match mode {
+            Some(ModelMode::RevertUnsynchronizedTracks {
+                final_outcome: None,
+                ..
+            }) => Some((
+                "Stop reverting after the current track.",
+                RevertUnsynchronizedTracksAction::AbortPendingTask.into(),
+            )),
+            Some(ModelMode::ExportUnsynchronizedTracks {
+                final_outcome: None,
+                ..
+            }) => Some((
+                "Stop writing files after the current file.",
+                ExportUnsynchronizedTracksAction::AbortPendingTask.into(),
+            )),
+            _ => None,
+        };
         if pending_edits.is_writing
-            && matches!(
-                mode,
-                Some(ModelMode::RevertUnsynchronizedTracks {
-                    final_outcome: None,
-                    ..
-                })
-            )
-            && ui
-                .button("Abort")
-                .on_hover_text("Stop reverting after the current track.")
-                .clicked()
+            && let Some((hover_text, action)) = abort
+            && ui.button("Abort").on_hover_text(hover_text).clicked()
         {
-            msg_tx.send_action(RevertUnsynchronizedTracksAction::AbortPendingTask);
-        }
-        if pending_edits.is_writing
-            && matches!(
-                mode,
-                Some(ModelMode::ExportUnsynchronizedTracks {
-                    final_outcome: None,
-                    ..
-                })
-            )
-            && ui
-                .button("Abort")
-                .on_hover_text("Stop writing files after the current file.")
-                .clicked()
-        {
-            msg_tx.send_action(ExportUnsynchronizedTracksAction::AbortPendingTask);
+            msg_tx.send_action(action);
         }
         if ui
             .button("Cancel")

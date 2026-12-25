@@ -16,7 +16,7 @@ use aoide::{
     media::content::ContentPath,
     util::fs::DirPath,
 };
-use discro::Ref;
+use discro::{Ref, Subscriber};
 use tokio::task::AbortHandle;
 
 use crate::NoReceiverForEvent;
@@ -330,24 +330,6 @@ impl Library {
         memo_state.try_start_pending(&self.shared_state.track_search)
     }
 
-    pub fn on_track_search_state_changed_pending_apply(
-        &mut self,
-        memo_state: &mut track_search::MemoState,
-    ) {
-        let track_search::MemoState::Pending {
-            memo,
-            memo_delta,
-            state_changed_again,
-            pending_since: _,
-        } = memo_state
-        else {
-            unreachable!();
-        };
-        debug_assert!(!*state_changed_again);
-        memo.apply_delta(std::mem::take(memo_delta));
-        *memo_state = track_search::MemoState::Ready(std::mem::take(memo));
-    }
-
     fn reset_idle(&mut self) -> ActionEffect {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => ActionEffect::Unchanged,
@@ -487,6 +469,35 @@ impl Library {
         }
     }
 
+    /// Spawn a one-shot task for the current collection.
+    ///
+    /// Emits the resulting event when finished.
+    ///
+    /// Returns [`ActionEffect::Unchanged`] without a collection.
+    fn spawn_collection_task<E, F, T>(
+        &self,
+        rt: &tokio::runtime::Handle,
+        event_emitter: &E,
+        new_task: F,
+    ) -> ActionEffect
+    where
+        E: EventEmitter + Clone + 'static,
+        F: FnOnce(Arc<Environment>, CollectionUid) -> T,
+        T: Future<Output = Event> + Send + 'static,
+    {
+        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
+            log::info!("No collection");
+            return ActionEffect::Unchanged;
+        };
+        let task = new_task(Arc::clone(self.env()), collection_uid);
+        let event_emitter = event_emitter.clone();
+        rt.spawn(async move {
+            let event = task.await;
+            drop(event_emitter.emit_event(event));
+        });
+        ActionEffect::MaybeChanged
+    }
+
     pub fn view_music_dir_list<E>(
         &self,
         rt: &tokio::runtime::Handle,
@@ -496,30 +507,20 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let result = aoide::backend_embedded::media::tracker::count_sources_in_directories(
-                    env.db_gatekeeper(),
-                    collection_uid.clone(),
-                    params.clone(),
-                )
-                .await
-                .map_err(Into::into);
-                let event = Event::MusicDirListResult {
-                    collection_uid,
-                    params,
-                    result,
-                };
-                drop(event_emitter.emit_event(event));
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let result = aoide::backend_embedded::media::tracker::count_sources_in_directories(
+                env.db_gatekeeper(),
+                collection_uid.clone(),
+                params.clone(),
+            )
+            .await
+            .map_err(Into::into);
+            Event::MusicDirListResult {
+                collection_uid,
+                params,
+                result,
             }
-        });
-        ActionEffect::MaybeChanged
+        })
     }
 
     /// Count the tracks of the current collection per plain tag label.
@@ -536,31 +537,22 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let result = aoide::backend_embedded::track::count_tag_labels(
-                    env.db_gatekeeper(),
-                    collection_uid,
-                    None,
-                )
-                .await
-                .map(|label_counts| {
-                    label_counts
-                        .into_iter()
-                        .map(|(label, count)| (label.as_str().to_owned(), count))
-                        .collect()
-                })
-                .map_err(Into::into);
-                drop(event_emitter.emit_event(Event::TagLabelsCounted { request_id, result }));
-            }
-        });
-        ActionEffect::MaybeChanged
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let result = aoide::backend_embedded::track::count_tag_labels(
+                env.db_gatekeeper(),
+                collection_uid,
+                None,
+            )
+            .await
+            .map(|label_counts| {
+                label_counts
+                    .into_iter()
+                    .map(|(label, count)| (label.as_str().to_owned(), count))
+                    .collect()
+            })
+            .map_err(Into::into);
+            Event::TagLabelsCounted { request_id, result }
+        })
     }
 
     /// Execute an operation on playlists and reload them afterwards.
@@ -579,21 +571,11 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let outcome =
-                    playlist::run_task(&env, request_id, collection_uid, operation, selected_uid)
-                        .await;
-                drop(event_emitter.emit_event(Event::PlaylistTaskFinished(Box::new(outcome))));
-            }
-        });
-        ActionEffect::MaybeChanged
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let outcome =
+                playlist::run_task(&env, request_id, collection_uid, operation, selected_uid).await;
+            Event::PlaylistTaskFinished(Box::new(outcome))
+        })
     }
 
     pub fn refresh_collection_from_db(
@@ -671,26 +653,52 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        rt.spawn({
-            let subscriber = self.shared_state.settings.subscribe_changed();
-            let event_emitter = event_emitter.clone();
-            async move {
-                settings::watch_state(subscriber, event_emitter).await;
-            }
-        });
-        rt.spawn({
-            let subscriber = self.shared_state.collection.subscribe_changed();
-            let event_emitter = event_emitter.clone();
-            async move {
-                collection::watch_state(subscriber, event_emitter).await;
-            }
-        });
-        rt.spawn({
-            let subscriber = self.shared_state.track_search.subscribe_changed();
-            let event_emitter = event_emitter.clone();
-            async move {
-                track_search::watch_state(subscriber, event_emitter).await;
-            }
-        });
+        rt.spawn(watch_state(
+            "settings",
+            self.shared_state.settings.subscribe_changed(),
+            event_emitter.clone(),
+            || settings::Event::StateChanged.into(),
+        ));
+        rt.spawn(watch_state(
+            "collection",
+            self.shared_state.collection.subscribe_changed(),
+            event_emitter.clone(),
+            || collection::Event::StateChanged.into(),
+        ));
+        rt.spawn(watch_state(
+            "track search",
+            self.shared_state.track_search.subscribe_changed(),
+            event_emitter.clone(),
+            || track_search::Event::StateChanged.into(),
+        ));
+    }
+}
+
+/// Emit an event for each change of a shared state.
+///
+/// The first event is always emitted immediately. Finishes after the
+/// publisher of the state has been dropped.
+///
+/// The `name` of the state is only used for logging.
+async fn watch_state<S, E>(
+    name: &'static str,
+    mut subscriber: Subscriber<S>,
+    event_emitter: E,
+    new_event: fn() -> Event,
+) where
+    E: EventEmitter,
+{
+    log::debug!("Start watching {name} state");
+    loop {
+        // The state must not be locked while emitting the event.
+        drop(subscriber.read_ack());
+        drop(event_emitter.emit_event(new_event()));
+
+        log::debug!("Suspend watching {name} state");
+        if subscriber.changed().await.is_err() {
+            log::debug!("Finish watching {name} state after publisher has been dropped");
+            break;
+        }
+        log::debug!("Resume watching {name} state");
     }
 }

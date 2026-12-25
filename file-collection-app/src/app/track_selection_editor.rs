@@ -3,6 +3,8 @@
 
 //! Rendering of the editor for multiple tracks.
 
+use std::collections::HashMap;
+
 use egui::{Button, Grid, ScrollArea, Ui};
 
 use aoide::TrackUid;
@@ -22,7 +24,7 @@ use super::{
     MessageSender, TrackSelection, TrackSelectionAction, TrackSelectionState,
     track_editor::{
         FIELD_HINT_COLOR, FIELD_HINT_CUSTOM_TAGS, FIELD_HINT_GENRES, FIELD_HINT_RECORDED_AT,
-        advisory_rating_combo_box, multiline_text_edit, text_edit,
+        advisory_rating_combo_box, field_row, multiline_text_edit, render_field_errors, text_edit,
     },
 };
 
@@ -116,6 +118,9 @@ impl TrackSelectionDraft {
     }
 }
 
+/// The items of the track list by their UID.
+type TrackListItems<'a> = HashMap<&'a TrackUid, &'a TrackListItem>;
+
 const FIELD_HINT_REMOVE_CUSTOM_TAGS: &str = "#label facet#label";
 
 pub(super) fn render_track_selection_editor_panel(
@@ -130,6 +135,11 @@ pub(super) fn render_track_selection_editor_panel(
         entity_uids, state, ..
     } = track_selection;
     let is_updating = track_selection.is_updating();
+    // Both the track list and the selection could be large.
+    let track_list_items = track_list
+        .iter()
+        .map(|item| (&item.entity_uid, item))
+        .collect::<TrackListItems<'_>>();
 
     ui.horizontal(|ui| {
         ui.heading(format!(
@@ -187,7 +197,7 @@ pub(super) fn render_track_selection_editor_panel(
             last_outcome: Some(last_outcome),
         } => {
             ui.separator();
-            render_outcome(ui, last_outcome, track_list);
+            render_outcome(ui, last_outcome, &track_list_items);
         }
         TrackSelectionState::Ready { last_outcome: None } => (),
     }
@@ -195,7 +205,7 @@ pub(super) fn render_track_selection_editor_panel(
     ui.separator();
     ScrollArea::vertical().show(ui, |ui| {
         for entity_uid in entity_uids {
-            ui.label(track_label(track_list, entity_uid));
+            ui.label(track_label(&track_list_items, entity_uid));
         }
     });
 }
@@ -401,31 +411,10 @@ fn optional_field_row(
     ui.end_row();
 }
 
-fn field_row(
-    ui: &mut Ui,
-    errors: &[TrackEditFieldError],
-    label: &str,
-    field: TrackEditField,
-    add_contents: impl FnOnce(&mut Ui),
-) {
-    ui.label(label);
-    ui.vertical(|ui| {
-        add_contents(ui);
-        render_field_errors(ui, errors, field);
-    });
-    ui.end_row();
-}
-
-fn render_field_errors(ui: &mut Ui, errors: &[TrackEditFieldError], field: TrackEditField) {
-    for error in errors.iter().filter(|error| error.field == field) {
-        ui.colored_label(ui.visuals().error_fg_color, &error.message);
-    }
-}
-
 fn render_outcome(
     ui: &mut Ui,
     outcome: &Result<Box<update_tracks::Outcome>, String>,
-    track_list: &[TrackListItem],
+    track_list_items: &TrackListItems<'_>,
 ) {
     let outcome = match outcome {
         Ok(outcome) => outcome,
@@ -459,7 +448,7 @@ fn render_outcome(
             ui.visuals().warn_fg_color,
             format!(
                 "Skipped {track}: {reason}",
-                track = track_label(track_list, entity_uid),
+                track = track_label(track_list_items, entity_uid),
                 reason = conflict_reason(*conflict)
             ),
         );
@@ -469,7 +458,7 @@ fn render_outcome(
             ui.visuals().error_fg_color,
             format!(
                 "Failed {track}: {error}",
-                track = track_label(track_list, entity_uid)
+                track = track_label(track_list_items, entity_uid)
             ),
         );
     }
@@ -487,12 +476,9 @@ const fn conflict_reason(conflict: Conflict) -> &'static str {
 }
 
 #[must_use]
-fn track_label(track_list: &[TrackListItem], entity_uid: &TrackUid) -> String {
-    track_list
-        .iter()
-        .find(|item| item.entity_uid == *entity_uid)
-        .map_or_else(
-            || entity_uid.to_string(),
-            super::render::track_list_item_label,
-        )
+fn track_label(track_list_items: &TrackListItems<'_>, entity_uid: &TrackUid) -> String {
+    track_list_items.get(entity_uid).map_or_else(
+        || entity_uid.to_string(),
+        |item| super::render::track_list_item_label(item),
+    )
 }

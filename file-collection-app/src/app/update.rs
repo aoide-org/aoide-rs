@@ -370,16 +370,11 @@ impl UpdateContext<'_> {
                 }
                 MediaTrackerSyncAction::AbortPendingTask => library.sync_music_dir_abort(),
                 MediaTrackerSyncAction::Finish => {
-                    let Some(some_mode) = mode else {
-                        return ActionEffect::Unchanged;
-                    };
-                    if !matches!(some_mode, ModelMode::MusicDirSync { .. }) {
+                    if !matches!(mode, Some(ModelMode::MusicDirSync { .. })) {
                         return ActionEffect::Unchanged;
                     }
                     log::debug!("Closing synchronize music directory progress view");
-                    *mode = None;
-                    msg_tx.send_action(CollectionAction::RefreshFromDb);
-                    ActionEffect::Changed
+                    close_task_view(mode, msg_tx)
                 }
             },
             MediaTrackerAction::DirList(action) => match action {
@@ -402,16 +397,11 @@ impl UpdateContext<'_> {
                     effect
                 }
                 MediaTrackerDirListAction::CloseView => {
-                    let Some(some_mode) = mode else {
-                        return ActionEffect::Unchanged;
-                    };
-                    if !matches!(some_mode, ModelMode::MusicDirList { .. }) {
+                    if !matches!(mode, Some(ModelMode::MusicDirList { .. })) {
                         return ActionEffect::Unchanged;
                     }
                     log::debug!("Closing music directory list view");
-                    *mode = None;
-                    msg_tx.send_action(CollectionAction::RefreshFromDb);
-                    ActionEffect::Changed
+                    close_task_view(mode, msg_tx)
                 }
             },
         }
@@ -434,7 +424,6 @@ impl UpdateContext<'_> {
         }
     }
 
-    #[expect(clippy::too_many_lines)] // TODO
     fn on_library_track_search_action(&mut self, action: TrackSearchAction) -> ActionEffect {
         let Self { rt, msg_tx, mdl } = self;
         let Model { library, mode, .. } = mdl;
@@ -463,118 +452,28 @@ impl UpdateContext<'_> {
                 debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
                 library.fetch_more_track_search_results(rt)
             }
-            TrackSearchAction::AbortPendingStateChange => {
-                if matches!(memo_state, track_search::MemoState::Pending { .. }) {
-                    match memo_state.complete() {
-                        Ok((memo, memo_delta)) => {
-                            log::debug!(
-                                "Aborting track search memo change: {memo:?} {memo_delta:?}"
-                            );
-                            memo_state.abort();
-                            debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                            ActionEffect::MaybeChanged
-                        }
-                        Err(err) => {
-                            let response = on_library_track_search_state_changed_pending_abort_with_completion_error(
-                                memo_state, err, msg_tx,
-                            );
-                            debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                            response
-                        }
-                    }
-                } else {
-                    log::info!("No track search state change pending");
-                    ActionEffect::Unchanged
+            TrackSearchAction::AbortPendingStateChange => match memo_state.complete() {
+                Ok((memo, memo_delta)) => {
+                    log::debug!("Aborting track search memo change: {memo:?} {memo_delta:?}");
+                    memo_state.abort();
+                    ActionEffect::MaybeChanged
                 }
-            }
+                Err(err) => {
+                    on_library_track_search_state_changed_pending_abort_with_completion_error(
+                        memo_state, err, msg_tx,
+                    )
+                }
+            },
             TrackSearchAction::ApplyPendingStateChange { fetched_items } => {
-                if matches!(memo_state, track_search::MemoState::Pending { .. }) {
-                    match memo_state.complete() {
-                        Ok((memo, memo_delta)) => {
-                            let expected_offset = memo_delta.fetch.as_ref().and_then(|fetch| {
-                                fetch
-                                    .fetched_entities
-                                    .as_ref()
-                                    .map(FetchedEntitiesMemo::offset)
-                            });
-                            let new_offset = match &fetched_items {
-                                TrackSearchFetchedItems::Reset => None,
-                                TrackSearchFetchedItems::Replace(fetched_items) => {
-                                    Some(fetched_items.len())
-                                }
-                                TrackSearchFetchedItems::Append(fetched_items) => Some(
-                                    track_list.as_ref().map_or(0, Vec::len) + fetched_items.len(),
-                                ),
-                            };
-                            if new_offset != expected_offset {
-                                // The items are collected after the memo delta has been determined
-                                // and the state might have changed in the meantime. Applying them
-                                // would leave the track list inconsistent with the memo.
-                                log::info!(
-                                    "Discarding outdated track search items: {new_offset:?} <> {expected_offset:?}"
-                                );
-                                memo_state.abort();
-                                drop(msg_tx.emit_event(library::Event::from(
-                                    library::track_search::Event::StateChanged,
-                                )));
-                                return mode_effect + ActionEffect::MaybeChanged;
-                            }
-                            log::debug!("Applying track search memo change");
-                            match fetched_items {
-                                TrackSearchFetchedItems::Reset => {
-                                    log::debug!(
-                                        "Track search list changed: No fetched items available"
-                                    );
-                                    *track_list = None;
-                                }
-                                TrackSearchFetchedItems::Replace(fetched_items) => {
-                                    let track_list = track_list
-                                        .get_or_insert(Vec::with_capacity(fetched_items.len()));
-                                    log::debug!(
-                                        "Track search list changed: Replacing all {count_before} with {count_after} items",
-                                        count_before = track_list.len(),
-                                        count_after = fetched_items.len()
-                                    );
-                                    track_list.clear();
-                                    track_list.extend(fetched_items);
-                                }
-                                TrackSearchFetchedItems::Append(fetched_items) => {
-                                    let track_list = track_list
-                                        .get_or_insert(Vec::with_capacity(fetched_items.len()));
-                                    let offset = track_list.len();
-                                    debug_assert_eq!(
-                                        Some(offset),
-                                        memo.fetch
-                                            .fetched_entities
-                                            .as_ref()
-                                            .map(FetchedEntitiesMemo::offset),
-                                    );
-                                    log::debug!(
-                                        "Track search list changed: Appending {count_append} fetched items to {count_before} existing items",
-                                        count_before = track_list.len(),
-                                        count_append = fetched_items.len()
-                                    );
-                                    track_list.extend(fetched_items);
-                                }
-                            }
-                            library.on_track_search_state_changed_pending_apply(memo_state);
-                            debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                            ActionEffect::MaybeChanged
-                        }
-                        Err(err) => {
-                            let response = on_library_track_search_state_changed_pending_abort_with_completion_error(
-                                memo_state, err, msg_tx,
-                            );
-                            debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                            response
-                        }
-                    }
-                } else {
-                    log::info!("No track search state change pending");
-                    ActionEffect::Unchanged
-                }
+                on_library_track_search_apply_pending_state_change(
+                    track_list,
+                    memo_state,
+                    msg_tx,
+                    fetched_items,
+                )
             }
         };
+        debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
         mode_effect + action_effect
     }
 
@@ -615,10 +514,7 @@ impl UpdateContext<'_> {
                     return ActionEffect::Unchanged;
                 }
                 log::debug!("Closing revert unsynchronized tracks progress view");
-                *mode = None;
-                // Reload the reverted tracks.
-                msg_tx.send_action(CollectionAction::RefreshFromDb);
-                ActionEffect::Changed
+                close_task_view(mode, msg_tx)
             }
         }
     }
@@ -656,10 +552,7 @@ impl UpdateContext<'_> {
                     return ActionEffect::Unchanged;
                 }
                 log::debug!("Closing export unsynchronized tracks progress view");
-                *mode = None;
-                // Reload the modified tracks.
-                msg_tx.send_action(CollectionAction::RefreshFromDb);
-                ActionEffect::Changed
+                close_task_view(mode, msg_tx)
             }
         }
     }
@@ -841,28 +734,35 @@ impl UpdateContext<'_> {
             event,
             library::Event::Collection(library::collection::Event::StateChanged)
         );
-        let is_modified_track_count_outdated = match &event {
-            library::Event::Collection(library::collection::Event::StateChanged)
-            | library::Event::MusicDirSyncFinished(_)
-            | library::Event::ExportUnsynchronizedTracksFinished { .. }
-            | library::Event::RevertUnsynchronizedTracksFinished { .. }
-            | library::Event::UpdateTracksFinished { .. } => true,
-            library::Event::TrackEdit(event) => matches!(
+        let is_track_write_finished = matches!(
+            &event,
+            library::Event::TrackEdit(event) if matches!(
                 **event,
                 track_edit::Event::Saved { .. } | track_edit::Event::Applied { .. }
-            ),
-            _ => false,
-        };
+            )
+        );
+        let is_batch_finished = matches!(
+            event,
+            library::Event::MusicDirSyncFinished(_)
+                | library::Event::ExportUnsynchronizedTracksFinished { .. }
+                | library::Event::RevertUnsynchronizedTracksFinished { .. }
+                | library::Event::UpdateTracksFinished { .. }
+        );
         self.on_library_event_inner(ctx, event);
-        if is_modified_track_count_outdated {
+        // Edits of multiple tracks are applied one by one and only the last
+        // one needs to be awaited.
+        let are_track_writes_finished = self.mdl.active_track_writes == 0;
+        if is_collection_state_changed
+            || is_batch_finished
+            || (is_track_write_finished && are_track_writes_finished)
+        {
             refresh_modified_track_count(self.rt, self.msg_tx, self.mdl);
             ctx.request_repaint();
         }
-        // The tags and track labels might have changed. Edits of multiple
-        // tracks are applied one by one and only the last one needs to be
-        // awaited. A changed collection must not wait for track writes.
+        // The tags and track labels might have changed. A changed collection
+        // must not wait for track writes.
         if is_collection_state_changed
-            || (is_modified_track_count_outdated && self.mdl.active_track_writes == 0)
+            || ((is_batch_finished || is_track_write_finished) && are_track_writes_finished)
         {
             let Model {
                 library,
@@ -1064,6 +964,16 @@ impl TrackWriteFinished {
             Self::Failed
         })
     }
+}
+
+/// Leave the view of a task and return to the track search.
+///
+/// Reloading the collection restores the track search and fetches all
+/// tracks that might have been modified by the task.
+fn close_task_view(mode: &mut Option<ModelMode>, msg_tx: &MessageSender) -> ActionEffect {
+    *mode = None;
+    msg_tx.send_action(CollectionAction::RefreshFromDb);
+    ActionEffect::Changed
 }
 
 /// Count the modified tracks of the current collection.
@@ -1297,7 +1207,7 @@ fn on_library_music_dir_list_result(
             return;
         }
     };
-    if Some(collection_uid) != library.read_collection_state().entity_uid() {
+    if !is_current_collection(library, collection_uid) {
         log::debug!(
             "Discarding unexpected music directory list with {num_items} item(s) for collection {collection_uid}: {mode:?}",
             num_items = new_content_paths_with_count.len()
@@ -1360,7 +1270,7 @@ fn on_library_update_tracks_finished(
     task_id: BatchTaskId,
     result: anyhow::Result<library::update_tracks::Outcome>,
 ) {
-    let _ = library.update_tracks_finished(task_id);
+    let _ = library.batch_task_finished(task_id);
     let (track_list, track_selection) = match mode {
         Some(ModelMode::TrackSearch(TrackSearchMode {
             track_list, edit, ..
@@ -1471,7 +1381,7 @@ fn on_library_revert_unsynchronized_tracks_finished(
     task_id: BatchTaskId,
     result: anyhow::Result<library::revert_unsynchronized_tracks::Outcome>,
 ) {
-    let _ = library.revert_unsynchronized_tracks_finished(task_id);
+    let _ = library.batch_task_finished(task_id);
     let outcome = match result {
         Ok(outcome) => {
             log::info!(
@@ -1507,7 +1417,7 @@ fn on_library_export_unsynchronized_tracks_finished(
     task_id: BatchTaskId,
     result: anyhow::Result<library::export_unsynchronized_tracks::Outcome>,
 ) {
-    let _ = library.export_unsynchronized_tracks_finished(task_id);
+    let _ = library.batch_task_finished(task_id);
     let outcome = match result {
         Ok(outcome) => {
             log::info!(
@@ -1740,15 +1650,9 @@ fn replace_track_list_item(ctx: &Context, track_list: &mut [TrackListItem], enti
         ctx,
         entity.hdr.uid.clone(),
         content_url,
-        is_synchronized(entity),
+        entity.is_synchronized(),
         &entity.body.track,
     );
-}
-
-/// Check if the current revision of the track has been written into the file.
-#[must_use]
-pub(super) fn is_synchronized(entity: &TrackEntity) -> bool {
-    entity.body.last_synchronized_rev == Some(entity.hdr.rev)
 }
 
 fn on_library_track_search_state_changed(
@@ -1821,7 +1725,7 @@ fn collect_and_forward_fetched_track_list_items(
                         ctx,
                         entity_uid,
                         content_url,
-                        is_synchronized(&fetched_entity.entity),
+                        fetched_entity.entity.is_synchronized(),
                         &fetched_entity.entity.body.track,
                     )
                 })
@@ -1848,6 +1752,82 @@ fn collect_and_forward_fetched_track_list_items(
         TrackSearchFetchedItems::Reset
     };
     msg_tx.send_action(TrackSearchAction::ApplyPendingStateChange { fetched_items });
+}
+
+fn on_library_track_search_apply_pending_state_change(
+    track_list: &mut Option<Vec<TrackListItem>>,
+    memo_state: &mut track_search::MemoState,
+    msg_tx: &MessageSender,
+    fetched_items: TrackSearchFetchedItems,
+) -> ActionEffect {
+    let (memo, memo_delta) = match memo_state.complete() {
+        Ok(completed) => completed,
+        Err(err) => {
+            return on_library_track_search_state_changed_pending_abort_with_completion_error(
+                memo_state, err, msg_tx,
+            );
+        }
+    };
+    let expected_offset = memo_delta.fetch.as_ref().and_then(|fetch| {
+        fetch
+            .fetched_entities
+            .as_ref()
+            .map(FetchedEntitiesMemo::offset)
+    });
+    let new_offset = match &fetched_items {
+        TrackSearchFetchedItems::Reset => None,
+        TrackSearchFetchedItems::Replace(fetched_items) => Some(fetched_items.len()),
+        TrackSearchFetchedItems::Append(fetched_items) => {
+            Some(track_list.as_ref().map_or(0, Vec::len) + fetched_items.len())
+        }
+    };
+    if new_offset != expected_offset {
+        // The items are collected after the memo delta has been determined
+        // and the state might have changed in the meantime. Applying them
+        // would leave the track list inconsistent with the memo.
+        log::info!("Discarding outdated track search items: {new_offset:?} <> {expected_offset:?}");
+        memo_state.abort();
+        drop(msg_tx.emit_event(library::Event::from(
+            library::track_search::Event::StateChanged,
+        )));
+        return ActionEffect::MaybeChanged;
+    }
+    log::debug!("Applying track search memo change");
+    match fetched_items {
+        TrackSearchFetchedItems::Reset => {
+            log::debug!("Track search list changed: No fetched items available");
+            *track_list = None;
+        }
+        TrackSearchFetchedItems::Replace(fetched_items) => {
+            let track_list = track_list.get_or_insert(Vec::with_capacity(fetched_items.len()));
+            log::debug!(
+                "Track search list changed: Replacing all {count_before} with {count_after} items",
+                count_before = track_list.len(),
+                count_after = fetched_items.len()
+            );
+            track_list.clear();
+            track_list.extend(fetched_items);
+        }
+        TrackSearchFetchedItems::Append(fetched_items) => {
+            let track_list = track_list.get_or_insert(Vec::with_capacity(fetched_items.len()));
+            let offset = track_list.len();
+            debug_assert_eq!(
+                Some(offset),
+                memo.fetch
+                    .fetched_entities
+                    .as_ref()
+                    .map(FetchedEntitiesMemo::offset),
+            );
+            log::debug!(
+                "Track search list changed: Appending {count_append} fetched items to {count_before} existing items",
+                count_before = track_list.len(),
+                count_append = fetched_items.len()
+            );
+            track_list.extend(fetched_items);
+        }
+    }
+    memo_state.apply_pending();
+    ActionEffect::MaybeChanged
 }
 
 fn on_library_track_search_state_changed_pending_abort_with_completion_error(

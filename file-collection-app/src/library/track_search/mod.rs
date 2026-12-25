@@ -20,8 +20,6 @@ use aoide::{
     },
 };
 
-use super::EventEmitter;
-
 // Re-exports
 pub use track::repo_search::*;
 
@@ -60,31 +58,6 @@ pub enum Event {
 
 pub type StateRef<'a> = Ref<'a, State>;
 pub type StateSubscriber = Subscriber<State>;
-
-pub(super) async fn watch_state<E>(mut subscriber: StateSubscriber, event_emitter: E)
-where
-    E: EventEmitter,
-{
-    log::debug!("Start watching track search state");
-    // Emit the first event immediately.
-    loop {
-        let event = on_state_changed(&mut subscriber);
-        drop(event_emitter.emit_event(event.into()));
-
-        log::debug!("Suspend watching track search state");
-        if subscriber.changed().await.is_err() {
-            log::debug!("Finish watching track search state");
-            break;
-        }
-        log::debug!("Resume watching track search state");
-    }
-}
-
-#[must_use]
-fn on_state_changed(subscriber: &mut StateSubscriber) -> Event {
-    drop(subscriber.read_ack());
-    Event::StateChanged
-}
 
 #[derive(Debug)]
 #[expect(clippy::large_enum_variant)]
@@ -166,6 +139,24 @@ impl MemoState {
         }
     }
 
+    /// Apply the pending changes after they have been completed.
+    ///
+    /// Must only be invoked after [`Self::complete()`] succeeded.
+    pub fn apply_pending(&mut self) {
+        let Self::Pending {
+            memo,
+            memo_delta,
+            state_changed_again,
+            pending_since: _,
+        } = self
+        else {
+            unreachable!();
+        };
+        debug_assert!(!*state_changed_again);
+        memo.apply_delta(std::mem::take(memo_delta));
+        *self = Self::Ready(std::mem::take(memo));
+    }
+
     pub fn complete(&self) -> Result<(&Memo, &MemoDelta), MemoStateCompletionError> {
         match self {
             MemoState::Ready(_) => Err(MemoStateCompletionError::NotPending),
@@ -206,10 +197,16 @@ const HASHTAG_LABEL_PREFIX: &str = "#";
 const BPM_GREATER_OR_EQUAL_PREFIX: char = '+';
 const BPM_LESS_OR_EQUAL_PREFIX: char = '-';
 
-#[derive(Debug)]
-enum BpmFilter {
-    GreaterOrEqual,
-    LessOrEqual,
+#[must_use]
+fn parse_bpm_predicate(term: &str) -> Option<NumericPredicate> {
+    let parse_bpm = |bpm_digits: &str| bpm_digits.parse::<u16>().ok().map(Into::into);
+    if let Some(bpm_digits) = term.strip_prefix(BPM_GREATER_OR_EQUAL_PREFIX) {
+        parse_bpm(bpm_digits).map(NumericPredicate::GreaterOrEqual)
+    } else {
+        term.strip_prefix(BPM_LESS_OR_EQUAL_PREFIX)
+            .and_then(parse_bpm)
+            .map(NumericPredicate::LessOrEqual)
+    }
 }
 
 pub(super) fn parse_filter_from_input(input: &str) -> Option<Filter> {
@@ -245,19 +242,7 @@ pub(super) fn parse_filter_from_input(input: &str) -> Option<Filter> {
                     ..Default::default()
                 });
             }
-            let mut bpm_filter = BpmFilter::GreaterOrEqual;
-            if let Some(bpm) = term
-                .strip_prefix(BPM_GREATER_OR_EQUAL_PREFIX)
-                .or_else(|| {
-                    bpm_filter = BpmFilter::LessOrEqual;
-                    term.strip_prefix(BPM_LESS_OR_EQUAL_PREFIX)
-                })
-                .and_then(|bpm_digits| bpm_digits.parse::<u16>().ok())
-            {
-                let predicate = match bpm_filter {
-                    BpmFilter::GreaterOrEqual => NumericPredicate::GreaterOrEqual(bpm.into()),
-                    BpmFilter::LessOrEqual => NumericPredicate::LessOrEqual(bpm.into()),
-                };
+            if let Some(predicate) = parse_bpm_predicate(term) {
                 return Filter::Numeric(ScalarFieldFilter {
                     field: NumericField::MusicTempoBpm,
                     predicate,

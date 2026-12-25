@@ -114,6 +114,17 @@ pub enum Progress {
     Step8FindUnsynchronizedTracks,
 }
 
+/// Check if the task should stop between two steps.
+///
+/// Either the last step has been aborted or aborting has been
+/// requested in the meantime.
+fn is_aborted(completion: &mut Completion, abort_flag: &AtomicBool) -> bool {
+    if abort_flag.load(Ordering::Relaxed) {
+        *completion = Completion::Aborted;
+    }
+    matches!(completion, Completion::Aborted)
+}
+
 #[expect(clippy::too_many_lines)] // TODO
 pub async fn synchronize_collection_vfs<InterceptImportedTrackFn, ReportProgressFn>(
     db_gatekeeper: &Gatekeeper,
@@ -171,9 +182,6 @@ where
             .await?,
         );
     }
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
     // 2nd step: Scan directories
     let scan_directories_params = aoide_core_api::media::tracker::scan_directories::Params {
         root_url: root_url.clone(),
@@ -193,11 +201,7 @@ where
         outcome.completion = step_outcome.completion;
         step_outcome
     });
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]
@@ -218,11 +222,7 @@ where
         )
         .await?,
     );
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]
@@ -247,11 +247,7 @@ where
         outcome.completion = step_outcome.completion;
         step_outcome
     });
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]
@@ -274,11 +270,7 @@ where
             );
         }
     }
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]
@@ -297,11 +289,7 @@ where
             );
         }
     }
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]
@@ -330,11 +318,7 @@ where
             });
         }
     }
-    if matches!(outcome.completion, Completion::Aborted) {
-        return Ok(outcome);
-    }
-    if abort_flag.load(Ordering::Relaxed) {
-        outcome.completion = Completion::Aborted;
+    if is_aborted(&mut outcome.completion, &abort_flag) {
         return Ok(outcome);
     }
     #[cfg(feature = "tokio")]

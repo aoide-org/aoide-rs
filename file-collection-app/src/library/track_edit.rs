@@ -66,29 +66,18 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let result = aoide::backend_embedded::track::load_one(
-                    env.db_gatekeeper(),
-                    entity_uid.clone(),
-                )
-                .await
-                .map_err(Into::into);
-                let event = Event::Loaded {
-                    collection_uid,
-                    entity_uid,
-                    result,
-                };
-                drop(event_emitter.emit_event(event.into()));
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let result =
+                aoide::backend_embedded::track::load_one(env.db_gatekeeper(), entity_uid.clone())
+                    .await
+                    .map_err(Into::into);
+            Event::Loaded {
+                collection_uid,
+                entity_uid,
+                result,
             }
-        });
-        ActionEffect::MaybeChanged
+            .into()
+        })
     }
 
     /// Save an edited track and optionally write the file.
@@ -111,32 +100,23 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let entity_uid = expected_entity_hdr.uid.clone();
-                let result = save_edited_track(
-                    &env,
-                    collection_uid.clone(),
-                    expected_entity_hdr,
-                    track,
-                    write_file,
-                )
-                .await;
-                let event = Event::Saved {
-                    collection_uid,
-                    entity_uid,
-                    result,
-                };
-                drop(event_emitter.emit_event(event.into()));
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let entity_uid = expected_entity_hdr.uid.clone();
+            let result = save_edited_track(
+                &env,
+                collection_uid.clone(),
+                expected_entity_hdr,
+                track,
+                write_file,
+            )
+            .await;
+            Event::Saved {
+                collection_uid,
+                entity_uid,
+                result,
             }
-        });
-        ActionEffect::MaybeChanged
+            .into()
+        })
     }
 
     /// Modify the current revision of a single track without writing the file.
@@ -158,30 +138,21 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
-        let Some(collection_uid) = self.shared_state.collection.read().entity_uid().cloned() else {
-            log::info!("No collection");
-            return ActionEffect::Unchanged;
-        };
-        rt.spawn({
-            let env = Arc::clone(self.env());
-            let event_emitter = event_emitter.clone();
-            async move {
-                let result = apply_track_edit(
-                    env.db_gatekeeper(),
-                    collection_uid.clone(),
-                    entity_uid.clone(),
-                    edit,
-                )
-                .await;
-                let event = Event::Applied {
-                    collection_uid,
-                    entity_uid,
-                    result,
-                };
-                drop(event_emitter.emit_event(event.into()));
+        self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
+            let result = apply_track_edit(
+                env.db_gatekeeper(),
+                collection_uid.clone(),
+                entity_uid.clone(),
+                edit,
+            )
+            .await;
+            Event::Applied {
+                collection_uid,
+                entity_uid,
+                result,
             }
-        });
-        ActionEffect::MaybeChanged
+            .into()
+        })
     }
 
     /// Replace a modified track in the track search results.
@@ -382,10 +353,6 @@ mod tests {
             .unwrap()
     }
 
-    fn is_synchronized(entity: &TrackEntity) -> bool {
-        entity.body.last_synchronized_rev == Some(entity.hdr.rev)
-    }
-
     fn edit(fields: MultiTrackFields) -> MultiTrackEdit {
         MultiTrackEdit::new(fields, CustomTagsDelta::default()).unwrap()
     }
@@ -403,7 +370,7 @@ mod tests {
             MusicDir::new("reordering_genres_is_persisted_and_marks_the_track_as_modified");
         let (gatekeeper, collection_uid, entity_uid) = new_database(&music_dir);
         let initial = load(&gatekeeper, &entity_uid).await;
-        assert!(is_synchronized(&initial));
+        assert!(initial.is_synchronized());
         assert_eq!(
             "Ambient\nHouse\nTechno",
             TrackEditDraft::from_track(&initial.body.track).genres
@@ -424,7 +391,7 @@ mod tests {
             "Techno\nAmbient\nHouse",
             TrackEditDraft::from_track(&reordered.body.track).genres
         );
-        assert!(!is_synchronized(&reordered));
+        assert!(!reordered.is_synchronized());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -481,7 +448,7 @@ mod tests {
         assert_eq!(1, outcome.updated.len());
         let edited = load(&gatekeeper, &entity_uid).await;
         assert_eq!(Some("New title"), edited.body.track.track_title());
-        assert!(!is_synchronized(&edited));
+        assert!(!edited.is_synchronized());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -498,6 +465,6 @@ mod tests {
         .unwrap();
         assert_eq!(0, outcome.updated.len());
         assert_eq!(1, outcome.unchanged.len());
-        assert!(is_synchronized(&load(&gatekeeper, &entity_uid).await));
+        assert!(load(&gatekeeper, &entity_uid).await.is_synchronized());
     }
 }

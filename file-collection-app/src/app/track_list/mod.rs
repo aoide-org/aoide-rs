@@ -37,6 +37,7 @@ use super::{
     TrackListColumnsAction, TrackSearchAction, TrackSelection, TrackSelectionAction,
     playlist_editor::DraggedTracks,
     render::{drop_target_stroke, paint_dragged_text, track_list_item_bpm, track_list_item_label},
+    settings_file::restore_or_default,
     tag_cloud::{
         TagEditing, TagSelection, paint_dragged_tags, render_tag_cloud_window, render_tags_cell,
     },
@@ -384,26 +385,11 @@ impl TrackListColumns {
     /// yet or could not be restored.
     #[must_use]
     pub(crate) fn restore(settings_dir: &Path) -> Self {
-        let file_path = Self::file_path(settings_dir);
-        let json = match fs::read(&file_path) {
-            Ok(json) => json,
-            Err(err) => {
-                if err.kind() != io::ErrorKind::NotFound {
-                    log::warn!(
-                        "Failed to read track list columns from file '{file_path}': {err}",
-                        file_path = file_path.display(),
-                    );
-                }
-                return Self::default();
-            }
-        };
-        Self::from_json(&json).unwrap_or_else(|| {
-            log::warn!(
-                "Ignoring invalid track list columns in file '{file_path}'",
-                file_path = file_path.display(),
-            );
-            Self::default()
-        })
+        restore_or_default(
+            &Self::file_path(settings_dir),
+            "track list columns",
+            Self::from_json,
+        )
     }
 
     pub(crate) fn save(&self, settings_dir: &Path) -> io::Result<()> {
@@ -646,12 +632,18 @@ impl CellEdit {
         let Some(fields) = column.edited_fields(text) else {
             return;
         };
-        send_track_edit(msg_tx, entity_uid, fields);
+        send_track_edit(msg_tx, entity_uid, fields, CustomTagsDelta::default());
     }
 }
 
-fn send_track_edit(msg_tx: &MessageSender, entity_uid: TrackUid, fields: MultiTrackFields) {
-    match MultiTrackEdit::new(fields, CustomTagsDelta::default()) {
+/// Edit a single track directly, i.e. without the track editor.
+pub(super) fn send_track_edit(
+    msg_tx: &MessageSender,
+    entity_uid: TrackUid,
+    fields: MultiTrackFields,
+    custom_tags: CustomTagsDelta,
+) {
+    match MultiTrackEdit::new(fields, custom_tags) {
         Ok(edit) => msg_tx.send_action(TrackEditAction::Apply {
             entity_uid,
             edit: Box::new(edit),
@@ -1295,7 +1287,12 @@ fn render_genres_cell(
             genres: Some(reordered.join(LINE_SEPARATOR)),
             ..Default::default()
         };
-        send_track_edit(msg_tx, item.entity_uid.clone(), fields);
+        send_track_edit(
+            msg_tx,
+            item.entity_uid.clone(),
+            fields,
+            CustomTagsDelta::default(),
+        );
     }
     is_clicked
 }

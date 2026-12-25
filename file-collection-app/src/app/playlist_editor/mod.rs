@@ -10,7 +10,10 @@
 //! into the database immediately. They are
 //! executed one after another and the playlists are reloaded afterwards.
 
-use std::ops::{Range, RangeInclusive};
+use std::{
+    borrow::Cow,
+    ops::{Range, RangeInclusive},
+};
 
 use egui::{
     Button, Context, DragAndDrop, Id, Key, Modal, Rect, Response, RichText, ScrollArea, Sense,
@@ -20,6 +23,7 @@ use egui::{
 use aoide::{
     CollectionUid, TrackUid,
     playlist::{Entity, EntityHeader, EntityUid as PlaylistUid, Flags, Playlist},
+    util::string::trimmed_non_empty_from,
 };
 
 use crate::library::playlist::{
@@ -304,9 +308,7 @@ impl PlaylistEditor {
                 let selected = self.selected_for_update()?;
                 let mut playlist = selected.entity.body.playlist.clone();
                 playlist.title = normalize_title(&title)?;
-                playlist.notes = Some(notes.trim())
-                    .filter(|notes| !notes.is_empty())
-                    .map(ToOwned::to_owned);
+                playlist.notes = trimmed_non_empty_from(notes).map(Cow::into_owned);
                 playlist.flags.set(Flags::LOCKED, locked);
                 if playlist == selected.entity.body.playlist {
                     return None;
@@ -355,8 +357,7 @@ fn is_locked(playlist: &LoadedPlaylist) -> bool {
 /// Titles are mandatory.
 #[must_use]
 fn normalize_title(title: &str) -> Option<String> {
-    let title = title.trim();
-    (!title.is_empty()).then(|| title.to_owned())
+    trimmed_non_empty_from(title).map(Cow::into_owned)
 }
 
 #[must_use]

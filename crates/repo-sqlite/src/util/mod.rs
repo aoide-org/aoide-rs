@@ -157,39 +157,19 @@ pub(crate) fn decompose_string_predicate<'a>(
         Prefix, StartsNotWith, StartsWith,
     };
     let (s, cmp, dir) = match p {
-        StartsWith(s) => {
-            if s.is_empty() {
-                // Include all
-                return None;
-            }
-            (s, StringCompare::StartsWith, true)
+        StartsWith(s) | EndsWith(s) | Contains(s) | Prefix(s) if s.is_empty() => {
+            // Include all
+            return None;
         }
+        StartsWith(s) => (s, StringCompare::StartsWith, true),
         StartsNotWith(s) => (s, StringCompare::StartsWith, false),
-        EndsWith(s) => {
-            if s.is_empty() {
-                // Include all
-                return None;
-            }
-            (s, StringCompare::EndsWith, true)
-        }
+        EndsWith(s) => (s, StringCompare::EndsWith, true),
         EndsNotWith(s) => (s, StringCompare::EndsWith, false),
-        Contains(s) => {
-            if s.is_empty() {
-                // Include all
-                return None;
-            }
-            (s, StringCompare::Contains, true)
-        }
+        Contains(s) => (s, StringCompare::Contains, true),
         ContainsNot(s) => (s, StringCompare::Contains, false),
         Matches(s) => (s, StringCompare::Matches, true),
         MatchesNot(s) => (s, StringCompare::Matches, false),
-        Prefix(s) => {
-            if s.is_empty() {
-                // Include all
-                return None;
-            }
-            (s, StringCompare::Prefix, true)
-        }
+        Prefix(s) => (s, StringCompare::Prefix, true),
         Equals(s) => (s, StringCompare::Equals, true),
         EqualsNot(s) => (s, StringCompare::Equals, false),
     };

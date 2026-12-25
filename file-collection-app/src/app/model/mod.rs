@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use aoide::{TrackEntity, TrackUid, media::content::ContentPath};
 
@@ -186,9 +186,10 @@ impl TrackSelection {
         } else {
             Box::new((target_index..=anchor_index).rev())
         };
+        let mut selected = self.entity_uids.iter().cloned().collect::<HashSet<_>>();
         for index in indices {
             let entity_uid = ordered_entity_uids[index];
-            if !self.contains(entity_uid) {
+            if selected.insert(entity_uid.clone()) {
                 self.entity_uids.push(entity_uid.clone());
             }
         }

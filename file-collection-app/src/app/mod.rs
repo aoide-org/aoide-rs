@@ -26,6 +26,8 @@ use self::update::UpdateContext;
 mod render;
 use self::render::RenderContext;
 
+mod settings_file;
+
 mod editor_settings;
 pub(crate) use self::editor_settings::EditorSettings;
 

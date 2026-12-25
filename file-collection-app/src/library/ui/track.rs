@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use egui::{Context, TextureHandle, TextureOptions};
+use egui::{ColorImage, Context, Id, TextureHandle, TextureOptions};
 
 use aoide::{
     TrackUid,
@@ -15,7 +15,6 @@ use aoide::{
     },
     util::clock::DateOrDateTime,
 };
-use itertools::Itertools as _;
 use url::Url;
 
 use super::{
@@ -110,7 +109,7 @@ impl TrackListItem {
         };
         let bpm = track.metrics.tempo_bpm;
         let key = track.metrics.key_signature;
-        let artwork_thumbnail_image = track
+        let artwork_thumbnail_texture = track
             .media_source
             .artwork
             .as_ref()
@@ -121,16 +120,11 @@ impl TrackListItem {
                 };
                 artwork_thumbnail_image(artwork, default_color)
             })
-            .unwrap_or_else(|| {
-                // TODO: Use a single, shared, transparent texture for all tracks without artwork.
-                artwork_thumbnail_image_placeholder()
-            });
-        // TODO: Only load the texture once for each distinct image -> hash the image data.
-        let artwork_thumbnail_texture = ctx.load_texture(
-            "", // anonymous
-            artwork_thumbnail_image,
-            TextureOptions::LINEAR,
-        );
+            .map_or_else(
+                || artwork_thumbnail_placeholder_texture(ctx),
+                // TODO: Only load the texture once for each distinct image -> hash the image data.
+                |image| load_artwork_thumbnail_texture(ctx, image),
+            );
         Self {
             entity_uid,
             content_url,
@@ -264,36 +258,41 @@ impl fmt::Debug for TrackListItem {
     }
 }
 
-fn filter_faceted_track_tag_labels<'a>(
-    track: &'a aoide::Track,
-    facet_id: &'a FacetId,
-) -> impl Iterator<Item = &'a aoide::tag::Label<'a>> {
-    track
-        .tags
-        .facet_tags(facet_id)
-        .filter_map(|tag| tag.label.as_ref())
+fn load_artwork_thumbnail_texture(ctx: &Context, image: ColorImage) -> TextureHandle {
+    ctx.load_texture(
+        "", // anonymous
+        image,
+        TextureOptions::LINEAR,
+    )
 }
 
+/// A single, transparent texture that is shared by all tracks without artwork.
+fn artwork_thumbnail_placeholder_texture(ctx: &Context) -> TextureHandle {
+    let id = Id::unique("artwork-thumbnail-placeholder");
+    if let Some(texture) = ctx.data(|data| data.get_temp(id)) {
+        return texture;
+    }
+    // The context must not be locked while loading the texture. If multiple
+    // threads get here at the same time, the last texture is shared.
+    let texture = load_artwork_thumbnail_texture(ctx, artwork_thumbnail_image_placeholder());
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
+}
+
+/// Returns `None` if the track has no labels for this facet.
 #[must_use]
-#[expect(unstable_name_collisions)] // Itertools::intersperse()
 fn concat_faceted_track_tag_labels(
     track: &aoide::Track,
     facet_id: &FacetId,
     separator: &str,
 ) -> Option<String> {
-    let concat = filter_faceted_track_tag_labels(track, facet_id)
+    let labels = track
+        .tags
+        .facet_tags(facet_id)
+        .filter_map(|tag| tag.label.as_ref())
         .map(aoide::tag::Label::as_str)
-        .intersperse(separator)
-        .collect::<String>();
-    if concat.is_empty()
-        && filter_faceted_track_tag_labels(track, facet_id)
-            .next()
-            .is_none()
-    {
-        None
-    } else {
-        Some(concat)
-    }
+        .collect::<Vec<_>>();
+    (!labels.is_empty()).then(|| labels.join(separator))
 }
 
 #[cfg(test)]

@@ -301,21 +301,14 @@ fn check_for_duplicates_in_sorted_faceted_tags_slice(
     faceted_tags: &[FacetedTags<'_>],
 ) -> Option<TagsInvalidity> {
     debug_assert!(faceted_tags.is_sorted_by(|lhs, rhs| lhs.facet_id.cmp(&rhs.facet_id).is_le()));
-    let mut iter = faceted_tags.iter();
-    if let Some(mut prev) = iter.next() {
-        let duplicate_labels = check_for_duplicates_in_sorted_plain_tags_slice(&prev.tags);
+    let mut prev_facet_id = None;
+    for FacetedTags { facet_id, tags } in faceted_tags {
+        if prev_facet_id.replace(facet_id) == Some(facet_id) {
+            return Some(TagsInvalidity::DuplicateFacets);
+        }
+        let duplicate_labels = check_for_duplicates_in_sorted_plain_tags_slice(tags);
         if duplicate_labels.is_some() {
             return duplicate_labels;
-        }
-        for next in iter {
-            if prev.facet_id == next.facet_id {
-                return Some(TagsInvalidity::DuplicateFacets);
-            }
-            prev = next;
-            let duplicate_labels = check_for_duplicates_in_sorted_plain_tags_slice(&next.tags);
-            if duplicate_labels.is_some() {
-                return duplicate_labels;
-            }
         }
     }
     None
