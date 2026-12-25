@@ -8,11 +8,11 @@ pub(crate) mod models;
 pub(crate) mod schema;
 
 #[derive(Debug)]
-pub struct Record {
-    pub track_id: RecordId,
-    pub facet_id: Option<FacetId>,
-    pub label: Option<Label<'static>>,
-    pub score: Score,
+pub(crate) struct Record {
+    pub(crate) track_id: RecordId,
+    pub(crate) facet_id: Option<FacetId>,
+    pub(crate) label: Option<Label<'static>>,
+    pub(crate) score: Score,
 }
 
 impl From<Record> for (Option<FacetId>, PlainTag<'static>) {

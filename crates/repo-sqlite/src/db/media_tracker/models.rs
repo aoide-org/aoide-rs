@@ -7,7 +7,7 @@ use aoide_core::util::clock::{TimestampMillis, UtcDateTimeMs};
 use aoide_core_api::media::tracker::DirTrackingStatus;
 use aoide_repo::{
     CollectionId,
-    media::{DigestBytes, read_digest_from_slice, tracker::*},
+    media::{DigestBytes, tracker::*},
 };
 
 use crate::RowId;
@@ -40,8 +40,8 @@ impl TryFrom<QueryableRecord> for TrackedDirectory {
             digest,
         } = from;
         let status = decode_dir_tracking_status(status)?;
-        let digest = read_digest_from_slice(digest.as_slice())
-            .ok_or_else(|| anyhow::anyhow!("invalid digest: {:?}", digest.as_slice()))?;
+        let digest = DigestBytes::try_from(digest.as_slice())
+            .map_err(|_| anyhow::anyhow!("invalid digest: {digest:?}"))?;
         let into = Self {
             content_path: content_path.into(),
             status,
@@ -78,29 +78,6 @@ impl<'a> InsertableRecord<'a> {
             row_updated_ms: row_created_ms,
             collection_id,
             content_path,
-            status,
-            digest: &digest[..],
-        }
-    }
-}
-
-#[derive(Debug, AsChangeset)]
-#[diesel(table_name = media_tracker_directory, treat_none_as_null = true)]
-pub struct UpdateDigest<'a> {
-    pub row_updated_ms: TimestampMillis,
-    pub status: i16,
-    pub digest: &'a [u8],
-}
-
-impl<'a> UpdateDigest<'a> {
-    pub fn bind(
-        updated_at: UtcDateTimeMs,
-        status: DirTrackingStatus,
-        digest: &'a DigestBytes,
-    ) -> Self {
-        let status = encode_dir_tracking_status(status);
-        Self {
-            row_updated_ms: updated_at.unix_timestamp_millis(),
             status,
             digest: &digest[..],
         }

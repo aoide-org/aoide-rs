@@ -23,12 +23,12 @@ pub struct QueryableRecord {
     pub name: String,
 }
 
-impl TryFrom<QueryableRecord> for (RecordId, Record) {
+impl TryFrom<QueryableRecord> for Record {
     type Error = anyhow::Error;
 
     fn try_from(from: QueryableRecord) -> anyhow::Result<Self> {
         let QueryableRecord {
-            row_id,
+            row_id: _,
             track_id,
             scope,
             kind,
@@ -36,12 +36,11 @@ impl TryFrom<QueryableRecord> for (RecordId, Record) {
         } = from;
         let scope = decode_search_scope(scope)?;
         let kind = decode_kind(kind)?;
-        let record = Record {
+        Ok(Self {
             track_id: track_id.into(),
             scope,
             title: Title { kind, name },
-        };
-        Ok((row_id.into(), record))
+        })
     }
 }
 

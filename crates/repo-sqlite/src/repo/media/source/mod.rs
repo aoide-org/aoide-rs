@@ -20,7 +20,7 @@ use crate::{
         media_tracker::schema::*,
         track::schema::*,
     },
-    repo_error,
+    ensure_single_row_affected, repo_error,
     util::{escape_single_quotes, sql_column_substr_prefix_eq},
 };
 
@@ -35,22 +35,14 @@ impl Repo for Connection<'_> {
         let target = media_source::table.filter(media_source::row_id.eq(RowId::from(id)));
         let query = diesel::update(target).set(&updatable);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        ensure_single_row_affected(rows_affected)
     }
 
     fn purge_media_source(&mut self, id: MediaSourceId) -> RepoResult<()> {
         let target = media_source::table.filter(media_source::row_id.eq(RowId::from(id)));
         let query = diesel::delete(target);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        ensure_single_row_affected(rows_affected)
     }
 
     fn load_media_source(&mut self, id: MediaSourceId) -> RepoResult<(RecordHeader, Source)> {
@@ -63,23 +55,6 @@ impl Repo for Connection<'_> {
 }
 
 impl CollectionRepo for Connection<'_> {
-    fn resolve_media_source_id_synchronized_at_by_content_path(
-        &mut self,
-        collection_id: CollectionId,
-        content_path: &ContentPath<'_>,
-    ) -> RepoResult<(MediaSourceId, Option<u64>)> {
-        debug_assert!(!content_path.as_str().ends_with('/'));
-        media_source::table
-            .select((media_source::row_id, media_source::content_link_rev))
-            .filter(media_source::collection_id.eq(RowId::from(collection_id)))
-            .filter(media_source::content_link_path.eq(content_path.as_str()))
-            .get_result::<(RowId, Option<i64>)>(self.as_mut())
-            .map(|(row_id, content_link_rev)| {
-                (row_id.into(), content_link_rev.map(i64::cast_unsigned))
-            })
-            .map_err(repo_error)
-    }
-
     fn resolve_media_source_ids_by_content_path_predicate(
         &mut self,
         collection_id: CollectionId,
@@ -127,24 +102,6 @@ impl CollectionRepo for Connection<'_> {
             ))
             .execute(self.as_mut())
             .map_err(repo_error)
-    }
-
-    fn purge_media_sources_by_content_path_predicate(
-        &mut self,
-        collection_id: CollectionId,
-        content_path_predicate: StringPredicate<'_>,
-    ) -> RepoResult<usize> {
-        // Reuse the tested subselect with reliable predicate filtering
-        // even if it might be slightly less efficient! The query optimizer
-        // should detect this.
-        diesel::delete(media_source::table.filter(media_source::row_id.eq_any(
-            select_row_id_filtered_by_content_path_predicate(
-                collection_id,
-                &content_path_predicate,
-            ),
-        )))
-        .execute(self.as_mut())
-        .map_err(repo_error)
     }
 
     fn purge_orphaned_media_sources_by_content_path_predicate(
@@ -204,13 +161,12 @@ impl CollectionRepo for Connection<'_> {
         created_source: &Source,
     ) -> RepoResult<RecordHeader> {
         let insertable = InsertableRecord::bind(created_at, collection_id, created_source);
-        let query = insertable.insert_into(media_source::table);
-        let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert_eq!(1, rows_affected);
-        let (id, _) = self.resolve_media_source_id_synchronized_at_by_content_path(
-            collection_id,
-            &created_source.content.link.path,
-        )?;
+        let id = insertable
+            .insert_into(media_source::table)
+            .returning(media_source::row_id)
+            .get_result::<RowId>(self.as_mut())
+            .map_err(repo_error)?
+            .into();
         let updated_at = created_at;
         Ok(RecordHeader {
             id,
@@ -230,15 +186,6 @@ impl CollectionRepo for Connection<'_> {
             .get_result::<QueryableRecord>(self.as_mut())
             .map_err(repo_error)
             .and_then(|record| record.try_into().map_err(RepoError::Other))
-    }
-
-    fn purge_orphaned_media_sources(&mut self, collection_id: CollectionId) -> RepoResult<usize> {
-        let target = media_source::table
-            .filter(media_source::collection_id.eq(RowId::from(collection_id)))
-            .filter(media_source::row_id.ne_all(track::table.select(track::media_source_id)));
-        let query = diesel::delete(target);
-        let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        Ok(rows_affected)
     }
 }
 

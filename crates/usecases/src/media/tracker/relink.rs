@@ -90,7 +90,12 @@ where
             );
         }
         let updated_entity = Entity::new(old_entity.raw.hdr, updated_entity_body);
-        repo.update_track_entity(old_header.id, old_source_id, &updated_entity)?;
+        repo.update_track_entity(
+            old_header.id,
+            old_source_id,
+            &old_entity.raw.body.track,
+            &updated_entity,
+        )?;
         debug_assert_eq!(
             updated_entity.body,
             repo.load_track_entity_by_media_source_content_path(

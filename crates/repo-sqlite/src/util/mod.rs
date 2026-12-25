@@ -15,6 +15,7 @@ use aoide_core_api::{
 use aoide_repo::{RepoError, RepoResult};
 
 pub(crate) mod clock;
+pub(crate) mod color;
 pub(crate) mod entity;
 
 fn pagination_to_limit_offset(pagination: &Pagination) -> (Option<i64>, Option<i64>) {
@@ -24,11 +25,7 @@ fn pagination_to_limit_offset(pagination: &Pagination) -> (Option<i64>, Option<i
     // SQLite: OFFSET can only be used in conjunction with LIMIT
     // according to the syntax diagram for the SELECT statement:
     // <https://www.sqlite.org/lang_select.html>
-    let limit = if pagination.has_offset() || pagination.is_limited() {
-        Some(pagination.mandatory_limit().try_into().unwrap_or(i64::MAX))
-    } else {
-        None
-    };
+    let limit = Some(pagination.mandatory_limit().try_into().unwrap_or(i64::MAX));
     let offset = pagination
         .offset
         .map(|offset| offset.try_into().unwrap_or(i64::MAX));
@@ -95,6 +92,45 @@ impl StringCmpOp {
         }
     }
 }
+
+/// Filters a boxed query by comparing a text column with a decomposed
+/// [`StringPredicate`].
+macro_rules! filter_string_column {
+    ($query:expr, $table:ident :: $column:ident, $val:expr, $cmp:expr, $dir:expr) => {
+        match $crate::util::StringCmpOp::new($cmp, $val) {
+            $crate::util::StringCmpOp::Equal(eq) => {
+                if $dir {
+                    $query.filter($table::$column.eq(eq))
+                } else {
+                    $query.filter($table::$column.ne(eq))
+                }
+            }
+            $crate::util::StringCmpOp::Prefix(prefix) => {
+                debug_assert!($dir, "prefix predicates cannot be negated");
+                $query.filter($crate::util::sql_column_substr_prefix_eq(
+                    concat!(stringify!($table), ".", stringify!($column)),
+                    &prefix,
+                ))
+            }
+            $crate::util::StringCmpOp::Like { escaped } => {
+                if $dir {
+                    $query.filter(
+                        $table::$column
+                            .like(escaped)
+                            .escape($crate::util::LIKE_ESCAPE_CHARACTER),
+                    )
+                } else {
+                    $query.filter(
+                        $table::$column
+                            .not_like(escaped)
+                            .escape($crate::util::LIKE_ESCAPE_CHARACTER),
+                    )
+                }
+            }
+        }
+    };
+}
+pub(crate) use filter_string_column;
 
 /// Decomposes a [`StringPredicate`] into its value, comparison, and direction.
 ///
@@ -194,32 +230,23 @@ pub(crate) fn escape_like_contains(arg: &str) -> String {
     .concat()
 }
 
-fn sql_column_substr_prefix(column: &str, prefix: &str, cmp: &str) -> SqlLiteral<sql_types::Bool> {
-    let prefix_len = prefix.len();
-    if prefix.contains('\'') {
-        let prefix_escaped = escape_single_quotes(prefix);
-        diesel::dsl::sql::<sql_types::Bool>(&format!(
-            "substr({column},1,{prefix_len}){cmp}'{prefix_escaped}'",
-        ))
-    } else {
-        diesel::dsl::sql::<sql_types::Bool>(&format!(
-            "substr({column},1,{prefix_len}){cmp}'{prefix}'",
-        ))
-    }
-}
-
 pub(crate) fn sql_column_substr_prefix_eq(
     column: &str,
     prefix: &str,
 ) -> SqlLiteral<sql_types::Bool> {
-    sql_column_substr_prefix(column, prefix, "=")
+    let prefix_len = prefix.len();
+    let prefix_escaped = escape_single_quotes(prefix);
+    diesel::dsl::sql(&format!(
+        "substr({column},1,{prefix_len})='{prefix_escaped}'"
+    ))
 }
 
-pub(crate) fn sql_column_substr_prefix_ne(
-    column: &str,
-    prefix: &str,
-) -> SqlLiteral<sql_types::Bool> {
-    sql_column_substr_prefix(column, prefix, "<>")
+/// Matches all non-NULL column values that are a prefix of the given string.
+pub(crate) fn sql_column_is_prefix_of(column: &str, value: &str) -> SqlLiteral<sql_types::Bool> {
+    let value_escaped = escape_single_quotes(value);
+    diesel::dsl::sql(&format!(
+        "substr('{value_escaped}',1,length({column}))={column}"
+    ))
 }
 
 #[cfg(test)]

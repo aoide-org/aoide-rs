@@ -56,3 +56,14 @@ pub struct SortOrder {
     pub field: SortField,
     pub direction: SortDirection,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Filter;
+
+    #[test]
+    fn default_filter() {
+        assert_eq!(Filter::any_score(), Filter::default().score);
+        assert_eq!(Filter::any_term(), Filter::default().label);
+    }
+}

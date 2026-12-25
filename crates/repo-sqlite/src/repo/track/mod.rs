@@ -53,10 +53,12 @@ use crate::{
             schema::*,
         },
     },
-    repo_error,
+    ensure_single_row_affected, repo_error,
     util::{
         apply_pagination,
-        entity::{decode_entity_header, decode_entity_revision, encode_entity_uid},
+        entity::{
+            decode_entity_header, decode_entity_revision, decode_record_header, encode_entity_uid,
+        },
     },
 };
 
@@ -110,15 +112,14 @@ fn load_titles_into(
         .load_iter::<QueryableRecord, _>(db.as_mut())
         .map_err(repo_error)?;
     for row in rows {
-        let (_, record) = row
-            .map_err(repo_error)?
-            .try_into()
-            .map_err(RepoError::Other)?;
         let Record {
             track_id,
             scope,
             title,
-        } = record;
+        } = row
+            .map_err(repo_error)?
+            .try_into()
+            .map_err(RepoError::Other)?;
         let children = children.entry(track_id).or_default();
         match scope {
             Scope::Track => {
@@ -130,27 +131,6 @@ fn load_titles_into(
         }
     }
     Ok(())
-}
-
-// TODO: Define a dedicated return type
-#[expect(clippy::type_complexity)]
-fn load_track_and_album_titles(
-    db: &mut Connection<'_>,
-    id: TrackId,
-) -> RepoResult<(Canonical<Vec<Title>>, Canonical<Vec<Title>>)> {
-    let mut children = TrackChildrenById::new();
-    load_titles_into(db, &[id], &mut children)?;
-    let TrackChildren {
-        track_titles,
-        album_titles,
-        ..
-    } = children.remove(&id).unwrap_or_default();
-    // The ordering returned by the SQL database might differ from the
-    // canonical ordering due to custom text column collations!
-    Ok((
-        track_titles.canonicalize_into(),
-        album_titles.canonicalize_into(),
-    ))
 }
 
 fn delete_track_and_album_titles(
@@ -188,24 +168,17 @@ fn insert_track_and_album_titles(
     Ok(())
 }
 
-/// The old titles are loaded if `old_track` is unknown.
 fn update_track_and_album_titles(
     db: &mut crate::Connection<'_>,
     track_id: TrackId,
-    old_track: Option<&Track>,
+    old_track: &Track,
     new_track_titles: Canonical<&[Title]>,
     new_album_titles: Canonical<&[Title]>,
 ) -> RepoResult<()> {
-    let loaded;
-    let old_titles = if let Some(old_track) = old_track {
-        (
-            old_track.titles.as_canonical_slice(),
-            old_track.album.titles.as_canonical_slice(),
-        )
-    } else {
-        loaded = load_track_and_album_titles(db, track_id)?;
-        (loaded.0.as_canonical_slice(), loaded.1.as_canonical_slice())
-    };
+    let old_titles = (
+        old_track.titles.as_canonical_slice(),
+        old_track.album.titles.as_canonical_slice(),
+    );
     if old_titles == (new_track_titles, new_album_titles) {
         log::debug!("Keeping unmodified track/album titles");
         return Ok(());
@@ -236,15 +209,14 @@ fn load_actors_into(
         .load_iter::<QueryableRecord, _>(db.as_mut())
         .map_err(repo_error)?;
     for row in rows {
-        let (_, record) = row
-            .map_err(repo_error)?
-            .try_into()
-            .map_err(RepoError::Other)?;
         let Record {
             track_id,
             scope,
             actor,
-        } = record;
+        } = row
+            .map_err(repo_error)?
+            .try_into()
+            .map_err(RepoError::Other)?;
         let children = children.entry(track_id).or_default();
         match scope {
             Scope::Track => {
@@ -256,27 +228,6 @@ fn load_actors_into(
         }
     }
     Ok(())
-}
-
-// TODO: Define a dedicated return type
-#[expect(clippy::type_complexity)]
-fn load_track_and_album_actors(
-    db: &mut Connection<'_>,
-    id: TrackId,
-) -> RepoResult<(Canonical<Vec<Actor>>, Canonical<Vec<Actor>>)> {
-    let mut children = TrackChildrenById::new();
-    load_actors_into(db, &[id], &mut children)?;
-    let TrackChildren {
-        track_actors,
-        album_actors,
-        ..
-    } = children.remove(&id).unwrap_or_default();
-    // The ordering returned by the SQL database might differ from the
-    // canonical ordering due to custom text column collations!
-    Ok((
-        track_actors.canonicalize_into(),
-        album_actors.canonicalize_into(),
-    ))
 }
 
 fn delete_track_and_album_actors(
@@ -314,24 +265,17 @@ fn insert_track_and_album_actors(
     Ok(())
 }
 
-/// The old actors are loaded if `old_track` is unknown.
 fn update_track_and_album_actors(
     db: &mut crate::Connection<'_>,
     track_id: TrackId,
-    old_track: Option<&Track>,
+    old_track: &Track,
     new_track_actors: Canonical<&[Actor]>,
     new_album_actors: Canonical<&[Actor]>,
 ) -> RepoResult<()> {
-    let loaded;
-    let old_actors = if let Some(old_track) = old_track {
-        (
-            old_track.actors.as_canonical_slice(),
-            old_track.album.actors.as_canonical_slice(),
-        )
-    } else {
-        loaded = load_track_and_album_actors(db, track_id)?;
-        (loaded.0.as_canonical_slice(), loaded.1.as_canonical_slice())
-    };
+    let old_actors = (
+        old_track.actors.as_canonical_slice(),
+        old_track.album.actors.as_canonical_slice(),
+    );
     if old_actors == (new_track_actors, new_album_actors) {
         log::debug!("Keeping unmodified track/album actors");
         return Ok(());
@@ -360,17 +304,10 @@ fn load_cues_into(
         .load_iter::<QueryableRecord, _>(db.as_mut())
         .map_err(repo_error)?;
     for row in rows {
-        let (_, Record { track_id, cue }) = row.map_err(repo_error)?.into();
+        let Record { track_id, cue } = row.map_err(repo_error)?.into();
         children.entry(track_id).or_default().cues.push(cue);
     }
     Ok(())
-}
-
-fn load_track_cues(db: &mut Connection<'_>, id: TrackId) -> RepoResult<Canonical<Vec<Cue>>> {
-    let mut children = TrackChildrenById::new();
-    load_cues_into(db, &[id], &mut children)?;
-    let TrackChildren { cues, .. } = children.remove(&id).unwrap_or_default();
-    Ok(Canonical::tie(cues))
 }
 
 fn delete_track_cues(db: &mut crate::Connection<'_>, track_id: TrackId) -> RepoResult<usize> {
@@ -399,21 +336,13 @@ fn insert_track_cues(
     Ok(())
 }
 
-/// The old cues are loaded if `old_track` is unknown.
 fn update_track_cues(
     db: &mut crate::Connection<'_>,
     track_id: TrackId,
-    old_track: Option<&Track>,
+    old_track: &Track,
     new_cues: Canonical<&[Cue]>,
 ) -> RepoResult<()> {
-    let loaded;
-    let old_cues = if let Some(old_track) = old_track {
-        old_track.cues.as_canonical_slice()
-    } else {
-        loaded = load_track_cues(db, track_id)?;
-        loaded.as_canonical_slice()
-    };
-    if old_cues == new_cues {
+    if old_track.cues.as_canonical_slice() == new_cues {
         log::debug!("Keeping unmodified track cues");
         return Ok(());
     }
@@ -427,7 +356,7 @@ fn load_tags_into(
     ids: &[TrackId],
     children: &mut TrackChildrenById,
 ) -> RepoResult<()> {
-    use crate::db::track_tag::{models::*, schema::*};
+    use crate::db::track_tag::{models::*, schema::*, *};
 
     let query = track_tag::table
         .filter(track_tag::track_id.eq_any(track_row_ids(ids)))
@@ -442,7 +371,7 @@ fn load_tags_into(
         .load_iter::<QueryableRecord, _>(db.as_mut())
         .map_err(repo_error)?;
     for row in rows {
-        let (_, record) = row.map_err(repo_error)?.into();
+        let record = Record::from(row.map_err(repo_error)?);
         let tags = &mut children.entry(record.track_id).or_default().tags;
         let (facet_id, tag) = record.into();
         if let Some(facet_id) = facet_id {
@@ -461,15 +390,6 @@ fn load_tags_into(
         }
     }
     Ok(())
-}
-
-fn load_track_tags(db: &mut Connection<'_>, id: TrackId) -> RepoResult<Canonical<Tags<'static>>> {
-    let mut children = TrackChildrenById::new();
-    load_tags_into(db, &[id], &mut children)?;
-    let TrackChildren { tags, .. } = children.remove(&id).unwrap_or_default();
-    // The ordering returned by the SQL database might differ from the
-    // canonical ordering due to custom text column collations!
-    Ok(tags.canonicalize_into())
 }
 
 fn delete_track_tags(db: &mut crate::Connection<'_>, track_id: TrackId) -> RepoResult<usize> {
@@ -506,21 +426,13 @@ fn insert_track_tags(
     Ok(())
 }
 
-/// The old tags are loaded if `old_track` is unknown.
 fn update_track_tags(
     db: &mut crate::Connection<'_>,
     track_id: TrackId,
-    old_track: Option<&Track>,
+    old_track: &Track,
     new_tags: &Canonical<Tags<'_>>,
 ) -> RepoResult<()> {
-    let loaded;
-    let old_tags = if let Some(old_track) = old_track {
-        &old_track.tags
-    } else {
-        loaded = load_track_tags(db, track_id)?;
-        &loaded
-    };
-    if old_tags == new_tags {
+    if old_track.tags == *new_tags {
         log::debug!("Keeping unmodified track tags");
         return Ok(());
     }
@@ -552,20 +464,28 @@ fn load_media_sources(
 /// Preload the media sources and children of multiple tracks.
 ///
 /// Issues a fixed number of queries independent of the number of tracks.
-/// The results are returned in the order of `ids`.
+/// The results are returned in the order of `records`.
 fn preload_entities(
     db: &mut Connection<'_>,
-    ids: &[(TrackId, MediaSourceId)],
+    records: &[SearchQueryableRecord],
 ) -> RepoResult<Vec<EntityPreload>> {
-    let track_ids = ids.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    let media_source_ids = ids.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    let track_ids = records
+        .iter()
+        .map(|record| record.row_id.into())
+        .collect::<Vec<_>>();
+    let media_source_ids = records
+        .iter()
+        .map(|record| record.media_source_id.into())
+        .collect::<Vec<_>>();
     let mut media_sources = load_media_sources(db, &media_source_ids)?;
     let mut children = TrackChildrenById::new();
     load_titles_into(db, &track_ids, &mut children)?;
     load_actors_into(db, &track_ids, &mut children)?;
     load_cues_into(db, &track_ids, &mut children)?;
     load_tags_into(db, &track_ids, &mut children)?;
-    ids.iter()
+    track_ids
+        .iter()
+        .zip(&media_source_ids)
         .map(|(id, media_source_id)| {
             let media_source = media_sources
                 .remove(media_source_id)
@@ -593,57 +513,36 @@ fn preload_entities(
         .collect()
 }
 
-fn preload_entity(
+/// Load the media sources and children for multiple records.
+///
+/// The loaded tracks are passed to `collect` in the order of `records`.
+fn load_entities(
     db: &mut Connection<'_>,
-    id: TrackId,
-    media_source_id: MediaSourceId,
-) -> RepoResult<EntityPreload> {
-    let mut preloads = preload_entities(db, &[(id, media_source_id)])?;
-    debug_assert_eq!(preloads.len(), 1);
-    preloads.pop().ok_or(RepoError::NotFound)
+    records: Vec<SearchQueryableRecord>,
+    mut collect: impl FnMut(LoadedTrack),
+) -> RepoResult<()> {
+    let mut records = records.into_iter();
+    loop {
+        let chunk = records
+            .by_ref()
+            .take(PRELOAD_TRACKS_CHUNK_SIZE)
+            .collect::<Vec<_>>();
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let preloads = preload_entities(db, &chunk)?;
+        for (record, preload) in chunk.into_iter().zip(preloads) {
+            let media_source_id = record.media_source_id.into();
+            let (record_header, entity) = load_repo_entity(preload, record)?;
+            collect((media_source_id, record_header, entity));
+        }
+    }
 }
 
-/// Update a track and its children.
-///
-/// If the current state of the track is known then the children are
-/// compared with it instead of loading them.
-fn update_track_entity(
-    db: &mut Connection<'_>,
-    id: TrackId,
-    media_source_id: MediaSourceId,
-    updated_entity: &TrackEntity,
-    old_track: Option<&Track>,
-) -> RepoResult<()> {
-    let record = UpdatableRecord::bind(
-        updated_entity.hdr.rev,
-        media_source_id,
-        &updated_entity.body,
-    );
-    let target = track::table.filter(track::row_id.eq(RowId::from(id)));
-    let query = diesel::update(target).set(&record);
-    let rows_affected: usize = query.execute(db.as_mut()).map_err(repo_error)?;
-    debug_assert!(rows_affected <= 1);
-    if rows_affected < 1 {
-        return Err(RepoError::NotFound);
-    }
-    let new_track = &updated_entity.body.track;
-    update_track_and_album_titles(
-        db,
-        id,
-        old_track,
-        new_track.titles.as_canonical_slice(),
-        new_track.album.titles.as_canonical_slice(),
-    )?;
-    update_track_and_album_actors(
-        db,
-        id,
-        old_track,
-        new_track.actors.as_canonical_slice(),
-        new_track.album.actors.as_canonical_slice(),
-    )?;
-    update_track_cues(db, id, old_track, new_track.cues.as_canonical_slice())?;
-    update_track_tags(db, id, old_track, &new_track.tags)?;
-    Ok(())
+fn load_entity(db: &mut Connection<'_>, record: SearchQueryableRecord) -> RepoResult<LoadedTrack> {
+    let mut loaded = None;
+    load_entities(db, vec![record], |track| loaded = Some(track))?;
+    loaded.ok_or(RepoError::NotFound)
 }
 
 impl EntityRepo for Connection<'_> {
@@ -713,18 +612,45 @@ impl EntityRepo for Connection<'_> {
         &mut self,
         id: TrackId,
         media_source_id: MediaSourceId,
+        old_track: &Track,
         updated_entity: &TrackEntity,
     ) -> RepoResult<()> {
-        update_track_entity(self, id, media_source_id, updated_entity, None)
+        let record = UpdatableRecord::bind(
+            updated_entity.hdr.rev,
+            media_source_id,
+            &updated_entity.body,
+        );
+        let target = track::table.filter(track::row_id.eq(RowId::from(id)));
+        let query = diesel::update(target).set(&record);
+        let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
+        ensure_single_row_affected(rows_affected)?;
+        let new_track = &updated_entity.body.track;
+        update_track_and_album_titles(
+            self,
+            id,
+            old_track,
+            new_track.titles.as_canonical_slice(),
+            new_track.album.titles.as_canonical_slice(),
+        )?;
+        update_track_and_album_actors(
+            self,
+            id,
+            old_track,
+            new_track.actors.as_canonical_slice(),
+            new_track.album.actors.as_canonical_slice(),
+        )?;
+        update_track_cues(self, id, old_track, new_track.cues.as_canonical_slice())?;
+        update_track_tags(self, id, old_track, &new_track.tags)
     }
 
     fn load_track_entity(&mut self, id: TrackId) -> RepoResult<(RecordHeader, TrackEntity)> {
         let queryable = view_track_search::table
+            .select(SearchQueryableRecord::as_select())
             .filter(view_track_search::row_id.eq(RowId::from(id)))
             .get_result::<SearchQueryableRecord>(self.as_mut())
             .map_err(repo_error)?;
-        let preload = preload_entity(self, id, queryable.media_source_id.into())?;
-        load_repo_entity(preload, queryable)
+        let (_, record_header, entity) = load_entity(self, queryable)?;
+        Ok((record_header, entity))
     }
 
     fn load_track_entities(
@@ -734,6 +660,7 @@ impl EntityRepo for Connection<'_> {
         let mut loaded = Vec::with_capacity(ids.len());
         for ids in ids.chunks(PRELOAD_TRACKS_CHUNK_SIZE) {
             let mut records = view_track_search::table
+                .select(SearchQueryableRecord::as_select())
                 .filter(view_track_search::row_id.eq_any(ids.iter().copied().map(RowId::from)))
                 .load::<SearchQueryableRecord>(self.as_mut())
                 .map_err(repo_error)?
@@ -745,14 +672,9 @@ impl EntityRepo for Connection<'_> {
                 .iter()
                 .map(|id| records.remove(id).ok_or(RepoError::NotFound))
                 .collect::<RepoResult<Vec<_>>>()?;
-            let preload_ids = records
-                .iter()
-                .map(|record| (record.row_id.into(), record.media_source_id.into()))
-                .collect::<Vec<_>>();
-            let preloads = preload_entities(self, &preload_ids)?;
-            for (record, preload) in records.into_iter().zip(preloads) {
-                loaded.push(load_repo_entity(preload, record)?);
-            }
+            load_entities(self, records, |(_, record_header, entity)| {
+                loaded.push((record_header, entity));
+            })?;
         }
         Ok(loaded)
     }
@@ -762,26 +684,12 @@ impl EntityRepo for Connection<'_> {
         uid: &TrackUid,
     ) -> RepoResult<(RecordHeader, TrackEntity)> {
         let queryable = view_track_search::table
+            .select(SearchQueryableRecord::as_select())
             .filter(view_track_search::entity_uid.eq(encode_entity_uid(uid).as_str()))
             .get_result::<SearchQueryableRecord>(self.as_mut())
             .map_err(repo_error)?;
-        let preload = preload_entity(
-            self,
-            queryable.row_id.into(),
-            queryable.media_source_id.into(),
-        )?;
-        load_repo_entity(preload, queryable)
-    }
-
-    fn purge_track_entity(&mut self, id: TrackId) -> RepoResult<()> {
-        let target = track::table.filter(track::row_id.eq(RowId::from(id)));
-        let query = diesel::delete(target);
-        let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        let (_, record_header, entity) = load_entity(self, queryable)?;
+        Ok((record_header, entity))
     }
 }
 
@@ -835,11 +743,7 @@ fn decode_record_trail_row(row: RecordTrailRow) -> (TrackHeader, RecordHeader, R
         entity_rev,
         last_synchronized_rev,
     ) = row;
-    let record_header = RecordHeader {
-        id: row_id.into(),
-        created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-        updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-    };
+    let record_header = decode_record_header(row_id, row_created_ms, row_updated_ms);
     let entity_header = TrackHeader::from_untyped(decode_entity_header(&entity_uid, entity_rev));
     let content_link = ContentLink {
         path: content_link_path.into(),
@@ -865,29 +769,11 @@ impl CollectionRepo for crate::Connection<'_> {
             &StringPredicate::Equals(content_path.to_borrowed().into()),
         );
         let queryable = view_track_search::table
+            .select(SearchQueryableRecord::as_select())
             .filter(view_track_search::media_source_id.eq_any(media_source_id_subselect))
             .get_result::<SearchQueryableRecord>(self.as_mut())
             .map_err(repo_error)?;
-        let media_source_id = queryable.media_source_id.into();
-        let preload = preload_entity(self, queryable.row_id.into(), media_source_id)?;
-        let (record_header, entity) = load_repo_entity(preload, queryable)?;
-        Ok((media_source_id, record_header, entity))
-    }
-
-    fn resolve_track_entity_header_by_media_source_content_path(
-        &mut self,
-        collection_id: CollectionId,
-        content_path: &ContentPath<'_>,
-    ) -> RepoResult<(MediaSourceId, RecordHeader, TrackHeader)> {
-        let media_source_id_subselect = select_media_source_id_filtered_by_content_path_predicate(
-            collection_id,
-            &StringPredicate::Equals(content_path.to_borrowed().into()),
-        );
-        let queryable = view_track_search::table
-            .filter(view_track_search::media_source_id.eq_any(media_source_id_subselect))
-            .get_result::<SearchQueryableRecord>(self.as_mut())
-            .map_err(repo_error)?;
-        Ok(queryable.into())
+        load_entity(self, queryable)
     }
 
     fn resolve_track_record_trail_by_media_source_content_path(
@@ -926,12 +812,6 @@ impl CollectionRepo for crate::Connection<'_> {
             if mode == ReplaceMode::CreateOnly {
                 return Ok(ReplaceOutcome::NotUpdated(media_source_id, id, track));
             }
-            if entity.body.track == track
-                && (!update_last_synchronized_rev
-                    || entity.body.last_synchronized_rev == Some(entity.hdr.rev))
-            {
-                return Ok(ReplaceOutcome::Unchanged(media_source_id, id, entity));
-            }
             let updated_at = UtcDateTimeMs::now();
             if preserve_collected_at {
                 if track.media_source.collected_at != entity.body.track.media_source.collected_at {
@@ -960,13 +840,10 @@ impl CollectionRepo for crate::Connection<'_> {
                 .next_rev()
                 .ok_or_else(|| RepoError::Other(anyhow!("no next revision")))?;
             let last_synchronized_rev = if update_last_synchronized_rev {
-                if track.media_source.content.link.rev.is_some() {
-                    // Mark the track as synchronized with the media source
-                    Some(entity_hdr.rev)
-                } else {
-                    // Reset the synchronized revision
-                    None
-                }
+                // Mark the track as synchronized with the media source or
+                // reset the synchronized revision
+                let link_rev = track.media_source.content.link.rev;
+                link_rev.is_some().then_some(entity_hdr.rev)
             } else {
                 // Keep the current synchronized revision
                 entity.raw.body.last_synchronized_rev
@@ -979,7 +856,7 @@ impl CollectionRepo for crate::Connection<'_> {
                 content_url: None,
             };
             let entity = TrackEntity::new(entity_hdr, entity_body);
-            update_track_entity(self, id, media_source_id, &entity, Some(&old_track))?;
+            self.update_track_entity(id, media_source_id, &old_track, &entity)?;
             Ok(ReplaceOutcome::Updated(media_source_id, id, entity))
         } else {
             // Create new entry
@@ -991,13 +868,10 @@ impl CollectionRepo for crate::Connection<'_> {
                 .insert_media_source(collection_id, created_at, &track.media_source)?
                 .id;
             let entity_hdr = TrackHeader::initial_random();
-            let last_synchronized_rev =
-                if update_last_synchronized_rev && track.media_source.content.link.rev.is_some() {
-                    // Mark the track as synchronized with the media source
-                    Some(entity_hdr.rev)
-                } else {
-                    None
-                };
+            // Mark the track as synchronized with the media source
+            let last_synchronized_rev = (update_last_synchronized_rev
+                && track.media_source.content.link.rev.is_some())
+            .then_some(entity_hdr.rev);
             let entity_body = TrackBody {
                 track,
                 updated_at: created_at,
@@ -1019,20 +893,16 @@ impl CollectionRepo for crate::Connection<'_> {
         collector: &mut dyn ReservableRecordCollector<Header = RecordHeader, Record = TrackEntity>,
     ) -> RepoResult<usize> {
         let mut query = view_track_search::table
-            .select(view_track_search::all_columns)
+            .select(SearchQueryableRecord::as_select())
             // TODO: Filtering by collection_id from the view is SLOOWWWWWWW!?!
             //.filter(view_track_search::collection_id.eq(RowId::from(collection_id)))
             // Filtering the collection_id by subselect through media_source (with an index) is much faster.
             // Adding zero prevents using the column for an index lookup. Otherwise SQLite might combine
             // it with other `row_id IN (...)` filters for a lookup by (media_source_id, row_id) and probe
             // all pairs of both lists, i.e. all tracks of the collection times all candidates of the filter.
-            .filter(
-                (view_track_search::media_source_id + 0_i64).eq_any(
-                    media_source::table
-                        .select(media_source::row_id)
-                        .filter(media_source::collection_id.eq(RowId::from(collection_id))),
-                ),
-            )
+            .filter((view_track_search::media_source_id + 0_i64).eq_any(
+                select_media_source_id_filtered_by_collection_id(collection_id),
+            ))
             .into_boxed();
 
         if let Some(filter) = filter {
@@ -1065,25 +935,9 @@ impl CollectionRepo for crate::Connection<'_> {
 
         let timed = Instant::now();
         collector.reserve(count);
-        let mut records = records.into_iter();
-        loop {
-            let chunk = records
-                .by_ref()
-                .take(PRELOAD_TRACKS_CHUNK_SIZE)
-                .collect::<Vec<_>>();
-            if chunk.is_empty() {
-                break;
-            }
-            let ids = chunk
-                .iter()
-                .map(|record| (record.row_id.into(), record.media_source_id.into()))
-                .collect::<Vec<_>>();
-            let preloads = preload_entities(self, &ids)?;
-            for (record, preload) in chunk.into_iter().zip(preloads) {
-                let (record_header, entity) = load_repo_entity(preload, record)?;
-                collector.collect(record_header, entity);
-            }
-        }
+        load_entities(self, records, |(_, record_header, entity)| {
+            collector.collect(record_header, entity);
+        })?;
         log::debug!(
             "Loading and collecting {count} track(s) from database took {elapsed_millis} ms",
             elapsed_millis = timed.elapsed().as_secs_f64() * 1000.0,
@@ -1130,15 +984,8 @@ impl CollectionRepo for crate::Connection<'_> {
                 rows.into_iter()
                     .map(
                         |(row_id, row_created_ms, row_updated_ms, entity_uid, entity_rev)| {
-                            let record_header = RecordHeader {
-                                id: row_id.into(),
-                                created_at: UtcDateTimeMs::from_unix_timestamp_millis(
-                                    row_created_ms,
-                                ),
-                                updated_at: UtcDateTimeMs::from_unix_timestamp_millis(
-                                    row_updated_ms,
-                                ),
-                            };
+                            let record_header =
+                                decode_record_header(row_id, row_created_ms, row_updated_ms);
                             let entity_header = TrackHeader::from_untyped(decode_entity_header(
                                 &entity_uid,
                                 entity_rev,
@@ -1147,20 +994,6 @@ impl CollectionRepo for crate::Connection<'_> {
                         },
                     )
                     .collect()
-            })
-    }
-
-    fn count_tracks(&mut self, collection_id: CollectionId) -> RepoResult<u64> {
-        track::table
-            .filter(track::media_source_id.eq_any(
-                select_media_source_id_filtered_by_collection_id(collection_id),
-            ))
-            .count()
-            .get_result::<i64>(self.as_mut())
-            .map_err(repo_error)
-            .map(|count| {
-                debug_assert!(count >= 0);
-                count.cast_unsigned()
             })
     }
 
@@ -1223,11 +1056,7 @@ impl ActorRepo for crate::Connection<'_> {
         collection_id: Option<CollectionId>,
         summary_splitter: &ActorNamesSummarySplitter,
     ) -> RepoResult<Vec<String>> {
-        use crate::db::{
-            media_source::schema::*,
-            track::schema::*,
-            track_actor::{schema::*, *},
-        };
+        use crate::db::track_actor::{schema::*, *};
 
         let mut query = track_actor::table
             .select((track_actor::name, track_actor::kind))
@@ -1235,15 +1064,11 @@ impl ActorRepo for crate::Connection<'_> {
             .into_boxed();
         if let Some(collection_id) = collection_id {
             query = query.filter(
-                track_actor::track_id.eq_any(
-                    track::table.select(track::row_id).filter(
-                        track::media_source_id.eq_any(
-                            media_source::table
-                                .select(media_source::row_id)
-                                .filter(media_source::collection_id.eq(RowId::from(collection_id))),
-                        ),
+                track_actor::track_id.eq_any(track::table.select(track::row_id).filter(
+                    track::media_source_id.eq_any(
+                        select_media_source_id_filtered_by_collection_id(collection_id),
                     ),
-                ),
+                )),
             );
         }
 
@@ -1280,7 +1105,7 @@ impl TagRepo for crate::Connection<'_> {
         collection_id: Option<CollectionId>,
         facet_id: Option<&FacetId>,
     ) -> RepoResult<Vec<(Label<'static>, usize)>> {
-        use crate::db::{media_source::schema::*, track::schema::*, track_tag::schema::*};
+        use crate::db::track_tag::schema::*;
 
         let mut query = track_tag::table
             .inner_join(track::table)
@@ -1295,13 +1120,9 @@ impl TagRepo for crate::Connection<'_> {
             query.filter(track_tag::facet.is_null())
         };
         if let Some(collection_id) = collection_id {
-            query = query.filter(
-                track::media_source_id.eq_any(
-                    media_source::table
-                        .select(media_source::row_id)
-                        .filter(media_source::collection_id.eq(RowId::from(collection_id))),
-                ),
-            );
+            query = query.filter(track::media_source_id.eq_any(
+                select_media_source_id_filtered_by_collection_id(collection_id),
+            ));
         }
         let rows = query
             .load::<(Option<String>, i64)>(self.as_mut())

@@ -8,7 +8,7 @@ pub(crate) mod models;
 pub(crate) mod schema;
 
 #[derive(Debug)]
-pub struct Record {
-    pub track_id: RecordId,
-    pub cue: Cue,
+pub(crate) struct Record {
+    pub(crate) track_id: RecordId,
+    pub(crate) cue: Cue,
 }

@@ -11,13 +11,6 @@ use crate::{CollectionId, MediaSourceId, RepoResult};
 
 use super::DigestBytes;
 
-record_id_newtype!(RecordId);
-
-pub type RecordHeader = crate::RecordHeader<RecordId>;
-
-record_id_newtype!(DirCacheRecordId);
-pub type DirCacheRecordHeader = crate::RecordHeader<DirCacheRecordId>;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackedDirectory {
     pub content_path: ContentPath<'static>,
@@ -31,24 +24,6 @@ pub enum DirUpdateOutcome {
     Inserted,
     Updated,
     Skipped,
-}
-
-impl DirUpdateOutcome {
-    #[must_use]
-    pub const fn resulting_status(self) -> DirTrackingStatus {
-        match self {
-            Self::Current => DirTrackingStatus::Current,
-            Self::Inserted => DirTrackingStatus::Added,
-            Self::Updated => DirTrackingStatus::Modified,
-            Self::Skipped => DirTrackingStatus::Outdated,
-        }
-    }
-}
-
-impl From<DirUpdateOutcome> for DirTrackingStatus {
-    fn from(from: DirUpdateOutcome) -> Self {
-        from.resulting_status()
-    }
 }
 
 pub trait Repo {
@@ -84,18 +59,6 @@ pub trait Repo {
         old_source_id: MediaSourceId,
         new_source_id: MediaSourceId,
     ) -> RepoResult<bool>;
-
-    fn media_tracker_purge_orphaned_directories(
-        &mut self,
-        collection_id: CollectionId,
-        path_prefix: &ContentPath<'_>,
-    ) -> RepoResult<usize> {
-        self.media_tracker_untrack_directories(
-            collection_id,
-            path_prefix,
-            Some(DirTrackingStatus::Orphaned),
-        )
-    }
 
     /// Mark all current entries as outdated before starting
     /// a directory traversal with calculating new digests.

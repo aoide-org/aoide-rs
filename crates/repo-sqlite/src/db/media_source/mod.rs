@@ -13,10 +13,7 @@ use aoide_repo::{CollectionId, RepoResult};
 
 use crate::{
     DbBackend, RowId,
-    util::{
-        LIKE_ESCAPE_CHARACTER, StringCmpOp, decode_repr, decompose_string_predicate,
-        sql_column_substr_prefix_eq, sql_column_substr_prefix_ne,
-    },
+    util::{decode_repr, decompose_string_predicate, filter_string_column},
 };
 
 use self::schema::*;
@@ -75,10 +72,7 @@ pub(crate) fn select_row_id_filtered_by_content_path_predicate(
     content_path_predicate: &StringPredicate<'_>,
 ) -> media_source::BoxedQuery<'static, DbBackend, BigInt> {
     // Source URI filtering
-    let statement = media_source::table
-        .select(media_source::row_id)
-        .filter(media_source::collection_id.eq(RowId::from(collection_id)))
-        .into_boxed();
+    let statement = select_row_id_filtered_by_collection_id(collection_id);
     let Some((val, cmp, dir)) = decompose_string_predicate(content_path_predicate) else {
         return statement;
     };
@@ -86,36 +80,5 @@ pub(crate) fn select_row_id_filtered_by_content_path_predicate(
         // Include all
         return statement;
     }
-    match StringCmpOp::new(cmp, val) {
-        StringCmpOp::Equal(path) => {
-            if dir {
-                statement.filter(media_source::content_link_path.eq(path))
-            } else {
-                statement.filter(media_source::content_link_path.ne(path))
-            }
-        }
-        StringCmpOp::Prefix(path_prefix) => {
-            let column = "media_source.content_link_path";
-            if dir {
-                statement.filter(sql_column_substr_prefix_eq(column, &path_prefix))
-            } else {
-                statement.filter(sql_column_substr_prefix_ne(column, &path_prefix))
-            }
-        }
-        StringCmpOp::Like { escaped } => {
-            if dir {
-                statement.filter(
-                    media_source::content_link_path
-                        .like(escaped)
-                        .escape(LIKE_ESCAPE_CHARACTER),
-                )
-            } else {
-                statement.filter(
-                    media_source::content_link_path
-                        .not_like(escaped)
-                        .escape(LIKE_ESCAPE_CHARACTER),
-                )
-            }
-        }
-    }
+    filter_string_column!(statement, media_source::content_link_path, val, cmp, dir)
 }

@@ -20,10 +20,10 @@ pub struct QueryableRecord {
     pub score: ScoreValue,
 }
 
-impl From<QueryableRecord> for (RecordId, Record) {
+impl From<QueryableRecord> for Record {
     fn from(from: QueryableRecord) -> Self {
         let QueryableRecord {
-            row_id,
+            row_id: _,
             track_id,
             facet,
             label,
@@ -35,18 +35,17 @@ impl From<QueryableRecord> for (RecordId, Record) {
         debug_assert!(label.as_ref().is_none_or(Label::is_valid));
         let score = Score::new_unchecked(score);
         debug_assert!(score.is_valid());
-        let record = Record {
+        Self {
             track_id: track_id.into(),
             facet_id,
             label,
             score,
-        };
-        (row_id.into(), record)
+        }
     }
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = track_tag)]
+#[diesel(table_name = track_tag, treat_none_as_default_value = false)]
 pub struct InsertableRecord<'a> {
     pub track_id: RowId,
     pub facet: Option<&'a str>,

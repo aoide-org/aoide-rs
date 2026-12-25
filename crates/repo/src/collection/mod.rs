@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::borrow::Cow;
-
 use aoide_core::{
-    CollectionEntity, CollectionHeader, CollectionUid,
+    CollectionEntity, CollectionUid,
     util::{clock::UtcDateTimeMs, url::BaseUrl},
 };
 use aoide_core_api::{
@@ -13,6 +11,8 @@ use aoide_core_api::{
 };
 
 use crate::{RepoResult, ReservableRecordCollector};
+
+pub use crate::KindFilter;
 
 record_id_newtype!(RecordId);
 
@@ -27,21 +27,8 @@ pub enum MediaSourceRootUrlFilter {
     PrefixOf(BaseUrl),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KindFilter<'a> {
-    IsNone,
-    Equal(Cow<'a, str>),
-    NotEqual(Cow<'a, str>),
-}
-
 pub trait EntityRepo {
-    entity_repo_trait_common_functions!(
-        RecordId,
-        CollectionEntity,
-        CollectionUid,
-        CollectionHeader,
-        Collection
-    );
+    entity_repo_trait_common_functions!(RecordId, CollectionEntity, CollectionUid, Collection);
 
     fn insert_collection_entity(
         &mut self,

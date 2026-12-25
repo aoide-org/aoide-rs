@@ -12,7 +12,7 @@ use anyhow::anyhow;
 use diesel::{
     QueryResult,
     connection::SimpleConnection as _,
-    migration::MigrationVersion,
+    migration::{Migration, MigrationVersion},
     prelude::*,
     result::{DatabaseErrorKind, Error as DieselError},
 };
@@ -20,7 +20,7 @@ use diesel_migrations::{EmbeddedMigrations, MigrationHarness as _, embed_migrati
 use unicase::UniCase;
 
 use aoide_core::EntityUid;
-use aoide_repo::RepoError;
+use aoide_repo::{RepoError, RepoResult};
 use aoide_storage_sqlite::VacuumMode;
 
 mod db;
@@ -93,6 +93,15 @@ pub(crate) fn repo_error(err: DieselError) -> RepoError {
     }
 }
 
+/// Verify that updating or deleting a single row by its key succeeded.
+pub(crate) fn ensure_single_row_affected(rows_affected: usize) -> RepoResult<()> {
+    debug_assert!(rows_affected <= 1);
+    if rows_affected < 1 {
+        return Err(RepoError::NotFound);
+    }
+    Ok(())
+}
+
 /// Configure the database engine
 ///
 /// The implementation of the repositories and use cases relies on a proper
@@ -135,103 +144,55 @@ pub fn run_migrations(connection: &mut DbConnection) -> anyhow::Result<Vec<Migra
     let pending = connection
         .pending_migrations(EMBEDDED_MIGRATIONS)
         .map_err(|err| anyhow!("pending migrations: {err:#}"))?;
-    let Some(entity_uid_from_ulid_to_uuid_v7_index) =
-        pending.iter().enumerate().find_map(|(index, migration)| {
-            (migration.name().version().to_string().as_str()
-                == ENTITY_UID_FROM_ULID_TO_UUID_V7_MIGRATION_VERSION)
-                .then_some(index)
-        })
-    else {
+    let Some(entity_uid_from_ulid_to_uuid_v7_index) = pending.iter().position(|migration| {
+        migration.name().version().to_string() == ENTITY_UID_FROM_ULID_TO_UUID_V7_MIGRATION_VERSION
+    }) else {
         // Run all pending migrations.
-        return connection
-            .run_migrations(&pending)
-            .map_err(|err| anyhow!("migration failed: {err:#}"));
+        return run_pending_migrations(connection, &pending);
     };
-    let versions_before = connection
-        .run_migrations(&pending[..entity_uid_from_ulid_to_uuid_v7_index])
-        .map_err(|err| anyhow!("migration failed: {err:#}"))?
-        .into_iter()
-        .map(|version| version.as_owned())
-        .collect::<Vec<_>>();
+    let (pending_before, pending_after) = pending.split_at(entity_uid_from_ulid_to_uuid_v7_index);
+    let mut versions = run_pending_migrations(connection, pending_before)?;
     log::info!("Migrating entity UIDs from ULID to UUID v7");
-    connection.exclusive_transaction::<_, anyhow::Error, _>(|conn| {
-        let collection_count = migrate_collection_entity_uid_from_ulid_to_uuid_v7(conn)?;
-        log::info!("Migrated {collection_count} collection UID(s) from ULID to UUID v7");
-        let playlist_count = migrate_playlist_entity_uid_from_ulid_to_uuid_v7(conn)?;
-        log::info!("Migrated {playlist_count} playlist UID(s) from ULID to UUID v7");
-        let track_count = migrate_track_entity_uid_from_ulid_to_uuid_v7(conn)?;
-        log::info!("Migrated {track_count} track UID(s) from ULID to UUID v7");
-        Ok(())
-    })?;
+    connection.exclusive_transaction(migrate_entity_uids_from_ulid_to_uuid_v7)?;
     // Run the remaining migrations, including ENTITY_UID_FROM_ULID_TO_UUID_V7_MIGRATION_VERSION.
-    let versions_after = if entity_uid_from_ulid_to_uuid_v7_index < pending.len() {
-        connection
-            .run_migrations(&pending[entity_uid_from_ulid_to_uuid_v7_index..])
-            .map_err(|err| anyhow!("migration failed: {err:#}"))?
-            .into_iter()
-            .map(|version| version.as_owned())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    Ok(versions_before.into_iter().chain(versions_after).collect())
+    versions.extend(run_pending_migrations(connection, pending_after)?);
+    Ok(versions)
 }
 
-fn migrate_collection_entity_uid_from_ulid_to_uuid_v7(
-    conn: &mut SqliteConnection,
-) -> anyhow::Result<usize> {
-    let row_ids = crate::db::collection::schema::collection::table
-        .select((crate::db::collection::schema::collection::row_id,))
-        .get_results::<(RowId,)>(conn)?;
-    for (row_id,) in &row_ids {
-        let rows_affected = diesel::update(
-            crate::db::collection::schema::collection::table
-                .filter(crate::db::collection::schema::collection::row_id.eq(row_id)),
-        )
-        .set(
-            crate::db::collection::schema::collection::entity_uid
-                .eq(EntityUid::random().to_string()),
-        )
-        .execute(conn)?;
-        debug_assert_eq!(rows_affected, 1);
-    }
-    Ok(row_ids.len())
+fn run_pending_migrations(
+    connection: &mut DbConnection,
+    pending: &[Box<dyn Migration<DbBackend>>],
+) -> anyhow::Result<Vec<MigrationVersion<'static>>> {
+    let versions = connection
+        .run_migrations(pending)
+        .map_err(|err| anyhow!("migration failed: {err:#}"))?;
+    Ok(versions.iter().map(MigrationVersion::as_owned).collect())
 }
 
-fn migrate_playlist_entity_uid_from_ulid_to_uuid_v7(
-    conn: &mut SqliteConnection,
-) -> anyhow::Result<usize> {
-    let row_ids = crate::db::playlist::schema::playlist::table
-        .select((crate::db::playlist::schema::playlist::row_id,))
-        .get_results::<(RowId,)>(conn)?;
-    for (row_id,) in &row_ids {
-        let rows_affected = diesel::update(
-            crate::db::playlist::schema::playlist::table
-                .filter(crate::db::playlist::schema::playlist::row_id.eq(row_id)),
-        )
-        .set(crate::db::playlist::schema::playlist::entity_uid.eq(EntityUid::random().to_string()))
-        .execute(conn)?;
-        debug_assert_eq!(rows_affected, 1);
-    }
-    Ok(row_ids.len())
-}
+fn migrate_entity_uids_from_ulid_to_uuid_v7(conn: &mut DbConnection) -> anyhow::Result<()> {
+    use crate::db::{collection::schema::*, playlist::schema::*, track::schema::*};
 
-fn migrate_track_entity_uid_from_ulid_to_uuid_v7(
-    conn: &mut SqliteConnection,
-) -> anyhow::Result<usize> {
-    let row_ids = crate::db::track::schema::track::table
-        .select((crate::db::track::schema::track::row_id,))
-        .get_results::<(RowId,)>(conn)?;
-    for (row_id,) in &row_ids {
-        let rows_affected = diesel::update(
-            crate::db::track::schema::track::table
-                .filter(crate::db::track::schema::track::row_id.eq(row_id)),
-        )
-        .set(crate::db::track::schema::track::entity_uid.eq(EntityUid::random().to_string()))
-        .execute(conn)?;
-        debug_assert_eq!(rows_affected, 1);
+    macro_rules! migrate_table {
+        ($table:ident) => {
+            let row_ids = $table::table.select($table::row_id).load::<RowId>(conn)?;
+            for row_id in &row_ids {
+                let rows_affected = diesel::update($table::table.filter($table::row_id.eq(row_id)))
+                    .set($table::entity_uid.eq(EntityUid::random().to_string()))
+                    .execute(conn)?;
+                debug_assert_eq!(rows_affected, 1);
+            }
+            log::info!(
+                "Migrated {count} {table} UID(s) from ULID to UUID v7",
+                count = row_ids.len(),
+                table = stringify!($table),
+            );
+        };
     }
-    Ok(row_ids.len())
+
+    migrate_table!(collection);
+    migrate_table!(playlist);
+    migrate_table!(track);
+    Ok(())
 }
 
 #[cfg(test)]

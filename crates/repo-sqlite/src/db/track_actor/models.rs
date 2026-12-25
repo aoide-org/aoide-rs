@@ -25,12 +25,12 @@ pub struct QueryableRecord {
     pub role_notes: Option<String>,
 }
 
-impl TryFrom<QueryableRecord> for (RecordId, Record) {
+impl TryFrom<QueryableRecord> for Record {
     type Error = anyhow::Error;
 
     fn try_from(from: QueryableRecord) -> anyhow::Result<Self> {
         let QueryableRecord {
-            row_id,
+            row_id: _,
             track_id,
             scope,
             kind,
@@ -41,7 +41,7 @@ impl TryFrom<QueryableRecord> for (RecordId, Record) {
         let scope = decode_search_scope(scope)?;
         let kind = decode_kind(kind)?;
         let role = decode_role(role)?;
-        let record = Record {
+        Ok(Self {
             track_id: track_id.into(),
             scope,
             actor: Actor {
@@ -50,13 +50,12 @@ impl TryFrom<QueryableRecord> for (RecordId, Record) {
                 name,
                 role_notes,
             },
-        };
-        Ok((row_id.into(), record))
+        })
     }
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = track_actor)]
+#[diesel(table_name = track_actor, treat_none_as_default_value = false)]
 pub struct InsertableRecord<'a> {
     pub track_id: RowId,
     pub scope: i16,

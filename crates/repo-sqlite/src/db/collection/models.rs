@@ -4,21 +4,25 @@
 use std::ops::Deref;
 
 use diesel::prelude::*;
-use semval::prelude::*;
 use url::Url;
 
 use aoide_core::{
     Collection, CollectionEntity, CollectionHeader, EntityRevision,
     collection::MediaSourceConfig,
     media::content::ContentPathConfig,
-    util::{clock::*, color::*, url::BaseUrl},
+    util::{clock::*, url::BaseUrl},
 };
 use aoide_repo::collection::RecordHeader;
 
 use crate::{
     RowId,
     db::media_source::{decode_content_path_kind, encode_content_path_kind},
-    util::entity::{decode_entity_header, encode_entity_revision, encode_entity_uid},
+    util::{
+        color::{decode_color, encode_color},
+        entity::{
+            decode_entity_header, decode_record_header, encode_entity_revision, encode_entity_uid,
+        },
+    },
 };
 
 use super::schema::*;
@@ -58,11 +62,7 @@ impl TryFrom<QueryableRecord> for (RecordHeader, CollectionEntity) {
             media_source_path_kind,
             media_source_root_url,
         } = from;
-        let header = RecordHeader {
-            id: row_id.into(),
-            created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-            updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-        };
+        let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
         let media_source_path_kind = decode_content_path_kind(media_source_path_kind)?;
         let media_source_root_url = media_source_root_url
             .as_deref()
@@ -82,14 +82,7 @@ impl TryFrom<QueryableRecord> for (RecordHeader, CollectionEntity) {
             title,
             kind,
             notes,
-            color: if let Some(color_rgb) = color_rgb {
-                debug_assert!(color_idx.is_none());
-                let rgb_color = RgbColor::new(color_rgb as RgbColorCode);
-                debug_assert!(rgb_color.is_valid());
-                Some(Color::Rgb(rgb_color))
-            } else {
-                color_idx.map(|idx| Color::Index(idx as ColorIndex))
-            },
+            color: decode_color(color_rgb, color_idx),
             media_source_config,
         };
         let entity = CollectionEntity::new(CollectionHeader::from_untyped(entity_hdr), entity_body);
@@ -97,94 +90,28 @@ impl TryFrom<QueryableRecord> for (RecordHeader, CollectionEntity) {
     }
 }
 
-impl TryFrom<QueryableRecord> for CollectionEntity {
-    type Error = anyhow::Error;
-
-    fn try_from(from: QueryableRecord) -> anyhow::Result<Self> {
-        let (_, entity) = from.try_into()?;
-        Ok(entity)
-    }
-}
-
 #[derive(Debug, Insertable)]
 #[diesel(table_name = collection)]
 pub struct InsertableRecord<'a> {
     pub row_created_ms: TimestampMillis,
-    pub row_updated_ms: TimestampMillis,
     pub entity_uid: String,
-    pub entity_rev: i64,
-    pub title: &'a str,
-    pub kind: Option<&'a str>,
-    pub notes: Option<&'a str>,
-    pub color_rgb: Option<i32>,
-    pub color_idx: Option<i16>,
-    pub media_source_path_kind: i16,
-    pub media_source_root_url: Option<&'a str>,
+    #[diesel(embed)]
+    pub updatable: UpdatableRecord<'a>,
 }
 
 impl<'a> InsertableRecord<'a> {
     pub fn bind(created_at: UtcDateTimeMs, entity: &'a CollectionEntity) -> Self {
-        let row_created_updated_ms = created_at.unix_timestamp_millis();
-        let (hdr, body) = entity.into();
-        let CollectionHeader { uid, rev } = hdr;
-        let Collection {
-            media_source_config:
-                MediaSourceConfig {
-                    content_path: content_path_config,
-                },
-            title,
-            kind,
-            notes,
-            color,
-        } = body;
-        let media_source_path_kind = encode_content_path_kind(content_path_config.kind());
-        let media_source_root_url = content_path_config
-            .root_url()
-            .map(Deref::deref)
-            .map(Url::as_str);
+        let CollectionHeader { uid, rev } = &entity.hdr;
         Self {
-            row_created_ms: row_created_updated_ms,
-            row_updated_ms: row_created_updated_ms,
+            row_created_ms: created_at.unix_timestamp_millis(),
             entity_uid: encode_entity_uid(uid).to_string(),
-            entity_rev: encode_entity_revision(*rev),
-            title,
-            kind: kind.as_deref(),
-            notes: notes.as_deref(),
-            color_rgb: if let Some(Color::Rgb(color)) = color {
-                Some(color.code().cast_signed())
-            } else {
-                None
-            },
-            color_idx: if let Some(Color::Index(index)) = color {
-                Some(*index)
-            } else {
-                None
-            },
-            media_source_path_kind,
-            media_source_root_url,
+            updatable: UpdatableRecord::bind(created_at, *rev, &entity.body),
         }
     }
 }
 
-#[derive(Debug, AsChangeset)]
-#[diesel(table_name = collection, treat_none_as_null = true)]
-pub struct TouchableRecord {
-    pub row_updated_ms: TimestampMillis,
-    pub entity_rev: i64,
-}
-
-impl TouchableRecord {
-    pub const fn bind(updated_at: UtcDateTimeMs, next_rev: EntityRevision) -> Self {
-        let entity_rev = encode_entity_revision(next_rev);
-        Self {
-            row_updated_ms: updated_at.unix_timestamp_millis(),
-            entity_rev,
-        }
-    }
-}
-
-#[derive(Debug, AsChangeset)]
-#[diesel(table_name = collection, treat_none_as_null = true)]
+#[derive(Debug, Insertable, AsChangeset)]
+#[diesel(table_name = collection, treat_none_as_null = true, treat_none_as_default_value = false)]
 pub struct UpdatableRecord<'a> {
     pub row_updated_ms: TimestampMillis,
     pub entity_rev: i64,
@@ -200,10 +127,9 @@ pub struct UpdatableRecord<'a> {
 impl<'a> UpdatableRecord<'a> {
     pub fn bind(
         updated_at: UtcDateTimeMs,
-        next_rev: EntityRevision,
+        entity_rev: EntityRevision,
         collection: &'a Collection,
     ) -> Self {
-        let entity_rev = encode_entity_revision(next_rev);
         let Collection {
             media_source_config:
                 MediaSourceConfig {
@@ -214,6 +140,7 @@ impl<'a> UpdatableRecord<'a> {
             notes,
             color,
         } = collection;
+        let (color_rgb, color_idx) = encode_color(*color);
         let media_source_path_kind = encode_content_path_kind(content_path_config.kind());
         let media_source_root_url = content_path_config
             .root_url()
@@ -221,37 +148,21 @@ impl<'a> UpdatableRecord<'a> {
             .map(Url::as_str);
         Self {
             row_updated_ms: updated_at.unix_timestamp_millis(),
-            entity_rev,
+            entity_rev: encode_entity_revision(entity_rev),
             title,
             kind: kind.as_deref(),
             notes: notes.as_deref(),
-            color_rgb: if let Some(Color::Rgb(color)) = color {
-                Some(color.code().cast_signed())
-            } else {
-                None
-            },
-            color_idx: if let Some(Color::Index(index)) = color {
-                Some(*index)
-            } else {
-                None
-            },
+            color_rgb,
+            color_idx,
             media_source_path_kind,
             media_source_root_url,
         }
     }
 }
 
-#[derive(Debug, Queryable, Identifiable)]
-#[diesel(table_name = collection_vfs, primary_key(row_id))]
-pub struct QueryableVfsExcludedContentPathRecord {
-    pub row_id: RowId,
-    pub collection_id: RowId,
-    pub excluded_content_path: String,
-}
-
-#[derive(Debug, Insertable, AsChangeset)]
-#[diesel(table_name = collection_vfs, treat_none_as_null = true)]
-pub struct UpsertableVfsExcludedContentPathRecord<'a> {
+#[derive(Debug, Insertable)]
+#[diesel(table_name = collection_vfs)]
+pub struct InsertableVfsExcludedContentPathRecord<'a> {
     pub collection_id: RowId,
     pub excluded_content_path: &'a str,
 }

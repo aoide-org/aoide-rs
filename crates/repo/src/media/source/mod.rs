@@ -24,12 +24,6 @@ pub trait Repo {
 }
 
 pub trait CollectionRepo {
-    fn resolve_media_source_id_synchronized_at_by_content_path(
-        &mut self,
-        collection_id: CollectionId,
-        content_path: &ContentPath<'_>,
-    ) -> RepoResult<(RecordId, Option<u64>)>;
-
     fn resolve_media_source_ids_by_content_path_predicate(
         &mut self,
         collection_id: CollectionId,
@@ -55,12 +49,6 @@ pub trait CollectionRepo {
         updated_at: UtcDateTimeMs,
         old_content_path_prefix: &ContentPath<'_>,
         new_content_path_prefix: &ContentPath<'_>,
-    ) -> RepoResult<usize>;
-
-    fn purge_media_sources_by_content_path_predicate(
-        &mut self,
-        collection_id: CollectionId,
-        content_path_predicate: StringPredicate<'_>,
     ) -> RepoResult<usize>;
 
     fn purge_orphaned_media_sources_by_content_path_predicate(

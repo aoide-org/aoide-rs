@@ -7,13 +7,12 @@ use anyhow::anyhow;
 use diesel::{
     dsl::{count, count_star, max, min},
     prelude::*,
+    sql_types::BigInt,
 };
 
 use aoide_core::{
     EntityRevision, PlaylistEntity, PlaylistUid,
-    playlist::{
-        EntityHeader, EntityWithEntries, EntriesSummary, Entry, Item, TrackItem, TracksSummary,
-    },
+    playlist::{EntityHeader, EntriesSummary, Entry, Item, TrackItem, TracksSummary},
     util::clock::*,
 };
 use aoide_core_api::{Pagination, playlist::EntityWithEntriesSummary};
@@ -29,11 +28,13 @@ use crate::{
         playlist_entry as playlist_entry_db,
         track::schema as track_schema,
     },
-    repo_error,
+    ensure_single_row_affected, repo_error,
     util::{
         apply_pagination,
         clock::timestamp_millis,
-        entity::{decode_entity_revision, encode_entity_revision, encode_entity_uid},
+        entity::{
+            decode_entity_revision, decode_record_header, encode_entity_revision, encode_entity_uid,
+        },
     },
 };
 
@@ -53,11 +54,7 @@ impl EntityRepo for Connection<'_> {
             .get_result::<(RowId, TimestampMillis, TimestampMillis, i64)>(self.as_mut())
             .map_err(repo_error)
             .map(|(row_id, row_created_ms, row_updated_ms, entity_rev)| {
-                let header = RecordHeader {
-                    id: row_id.into(),
-                    created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-                    updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-                };
+                let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
                 (header, decode_entity_revision(entity_rev))
             })
     }
@@ -98,11 +95,7 @@ impl EntityRepo for Connection<'_> {
         let target = playlist::table.filter(playlist::row_id.eq(RowId::from(id)));
         let query = diesel::update(target).set(&updatable);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        ensure_single_row_affected(rows_affected)
     }
 
     fn load_playlist_entity(&mut self, id: RecordId) -> RepoResult<(RecordHeader, PlaylistEntity)> {
@@ -114,25 +107,11 @@ impl EntityRepo for Connection<'_> {
         Ok((record_header, entity))
     }
 
-    fn load_playlist_entity_with_entries(
-        &mut self,
-        id: RecordId,
-    ) -> RepoResult<(RecordHeader, EntityWithEntries)> {
-        let (record_header, entity) = self.load_playlist_entity(id)?;
-        let entries = self.load_all_playlist_entries(id)?;
-        let entity_with_entries = EntityWithEntries::from((entity, entries));
-        Ok((record_header, entity_with_entries))
-    }
-
     fn purge_playlist_entity(&mut self, id: RecordId) -> RepoResult<()> {
         let target = playlist::table.filter(playlist::row_id.eq(RowId::from(id)));
         let query = diesel::delete(target);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        ensure_single_row_affected(rows_affected)
     }
 
     fn insert_playlist_entity(
@@ -142,10 +121,12 @@ impl EntityRepo for Connection<'_> {
         created_entity: &PlaylistEntity,
     ) -> RepoResult<RecordId> {
         let insertable = InsertableRecord::bind(collection_id, created_at, created_entity);
-        let query = insertable.insert_into(playlist::table);
-        let rows_affected = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert_eq!(1, rows_affected);
-        self.resolve_playlist_id(&created_entity.hdr.uid)
+        insertable
+            .insert_into(playlist::table)
+            .returning(playlist::row_id)
+            .get_result::<RowId>(self.as_mut())
+            .map_err(repo_error)
+            .map(Into::into)
     }
 
     fn load_playlist_entities_with_entries_summary(
@@ -171,21 +152,14 @@ impl EntityRepo for Connection<'_> {
             }
         }
 
-        if let Some(kind_filter) = kind_filter {
-            match kind_filter {
-                KindFilter::IsNone => {
-                    // Note: playlist::kind.eq(None) does not match NULL!
-                    // <https://github.com/diesel-rs/diesel/issues/1306>
-                    target = target.filter(playlist::kind.is_null());
-                }
-                KindFilter::Equal(kind) => {
-                    target = target.filter(playlist::kind.eq(kind));
-                }
-                KindFilter::NotEqual(kind) => {
-                    target = target.filter(playlist::kind.ne(kind));
-                }
-            }
-        }
+        target = match kind_filter {
+            None => target,
+            // Note: playlist::kind.eq(None) does not match NULL!
+            // <https://github.com/diesel-rs/diesel/issues/1306>
+            Some(KindFilter::IsNone) => target.filter(playlist::kind.is_null()),
+            Some(KindFilter::Equal(kind)) => target.filter(playlist::kind.eq(kind)),
+            Some(KindFilter::NotEqual(kind)) => target.filter(playlist::kind.ne(kind)),
+        };
 
         if let Some(pagination) = pagination {
             target = apply_pagination(target, pagination);
@@ -290,7 +264,7 @@ fn min_playlist_entry_ordering(
 ) -> RepoResult<Option<i64>> {
     use playlist_entry_db::schema::*;
     playlist_entry::table
-        .select(diesel::dsl::min(playlist_entry::ordering))
+        .select(min(playlist_entry::ordering))
         .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
         .get_result::<Option<i64>>(db.as_mut())
         .map_err(repo_error)
@@ -302,7 +276,7 @@ fn max_playlist_entry_ordering(
 ) -> RepoResult<Option<i64>> {
     use playlist_entry_db::schema::*;
     playlist_entry::table
-        .select(diesel::dsl::max(playlist_entry::ordering))
+        .select(max(playlist_entry::ordering))
         .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
         .get_result::<Option<i64>>(db.as_mut())
         .map_err(repo_error)
@@ -374,42 +348,71 @@ fn reverse_playlist_entries(
     Ok(rows_updated)
 }
 
-fn load_playlist_entry_records(
+/// Maximum number of entries that are inserted with a single statement.
+///
+/// Limits the number of bound SQL parameters.
+const INSERT_ENTRIES_CHUNK_SIZE: usize = 200;
+
+/// Insert entries with consecutive ordering numbers starting at `first_ordering`.
+fn insert_playlist_entries_at(
     db: &mut crate::Connection<'_>,
     id: RecordId,
-) -> RepoResult<Vec<playlist_entry_db::models::QueryableRecord>> {
+    first_ordering: i64,
+    new_entries: &[Entry],
+) -> RepoResult<()> {
     use playlist_entry_db::{models::*, schema::*};
-    use track_schema::*;
-    playlist_entry::table
-        .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
-        .left_outer_join(track_schema::track::table)
-        .select((
-            playlist_entry::playlist_id,
-            playlist_entry::ordering,
-            playlist_entry::track_id,
-            track::entity_uid.nullable(),
-            playlist_entry::added_ms,
-            playlist_entry::title,
-            playlist_entry::notes,
-            playlist_entry::item_data,
-        ))
-        .order_by(playlist_entry::ordering)
-        .load::<QueryableRecord>(db.as_mut())
-        .map_err(repo_error)
+    let track_uids = new_entries
+        .iter()
+        .filter_map(|entry| match &entry.item {
+            Item::Separator(_) => None,
+            Item::Track(TrackItem { uid }) => Some(uid.clone()),
+        })
+        .collect::<Vec<_>>();
+    let mut track_ids = db.resolve_track_ids(&track_uids)?.into_iter();
+    let created_at = UtcDateTimeMs::now();
+    let insertables = new_entries
+        .iter()
+        .zip(first_ordering..)
+        .map(|(entry, ordering)| {
+            let track_id = match &entry.item {
+                Item::Separator(_) => None,
+                Item::Track(_) => Some(track_ids.next().flatten().ok_or(RepoError::NotFound)?),
+            };
+            Ok(InsertableRecord::bind(
+                id, track_id, ordering, created_at, entry,
+            ))
+        })
+        .collect::<RepoResult<Vec<_>>>()?;
+    for chunk in insertables.chunks(INSERT_ENTRIES_CHUNK_SIZE) {
+        diesel::insert_into(playlist_entry::table)
+            .values(chunk)
+            .execute(db.as_mut())
+            .map_err(repo_error)?;
+    }
+    Ok(())
 }
 
 // TODO: Overwrite remaining default implementations of EntryRepo that are inefficient,
 // e.g. for moving and shuffling playlist entries.
 impl EntryRepo for crate::Connection<'_> {
     fn load_all_playlist_entries(&mut self, id: RecordId) -> RepoResult<Vec<Entry>> {
-        let records = load_playlist_entry_records(self, id)?;
-        let mut entries = Vec::with_capacity(records.len());
-        for record in records {
-            let (record_id, _ordering, _track_id, entry) = record.into();
-            debug_assert_eq!(id, record_id);
-            entries.push(entry);
-        }
-        Ok(entries)
+        use playlist_entry_db::{models::*, schema::*};
+        use track_schema::*;
+        let rows = playlist_entry::table
+            .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
+            .left_outer_join(track::table)
+            .select((
+                track::entity_uid.nullable(),
+                playlist_entry::added_ms,
+                playlist_entry::title,
+                playlist_entry::notes,
+                playlist_entry::item_data,
+            ))
+            .order_by(playlist_entry::ordering)
+            .load_iter::<QueryableRecord, _>(self.as_mut())
+            .map_err(repo_error)?;
+        rows.map(|row| row.map(Into::into).map_err(repo_error))
+            .collect()
     }
 
     fn count_playlist_entries(&mut self, id: RecordId) -> RepoResult<usize> {
@@ -419,28 +422,6 @@ impl EntryRepo for crate::Connection<'_> {
             .count()
             .get_result::<i64>(self.as_mut())
             .map(|count| count as usize)
-            .map_err(repo_error)
-    }
-
-    fn load_playlist_tracks_summary(&mut self, id: RecordId) -> RepoResult<TracksSummary> {
-        use playlist_entry_db::schema::*;
-        playlist_entry::table
-            .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
-            .select((
-                count_star(),
-                count(playlist_entry::track_id).aggregate_distinct(),
-            ))
-            .filter(playlist_entry::track_id.is_not_null())
-            .get_result::<(i64, i64)>(self.as_mut())
-            .map(|(total_count, distinct_count)| {
-                debug_assert!(total_count >= 0);
-                debug_assert!(distinct_count >= 0);
-                debug_assert!(distinct_count <= total_count);
-                TracksSummary {
-                    total_count: total_count as usize,
-                    distinct_count: distinct_count as usize,
-                }
-            })
             .map_err(repo_error)
     }
 
@@ -466,53 +447,21 @@ impl EntryRepo for crate::Connection<'_> {
     }
 
     fn append_playlist_entries(&mut self, id: RecordId, new_entries: &[Entry]) -> RepoResult<()> {
-        use playlist_entry_db::{models::*, schema::*};
         if new_entries.is_empty() {
             return Ok(());
         }
         let max_ordering = max_playlist_entry_ordering(self, id)?.unwrap_or(-1);
-        let mut ordering = max_ordering;
-        let created_at = UtcDateTimeMs::now();
-        for entry in new_entries {
-            ordering = ordering.saturating_add(1);
-            let track_id = match &entry.item {
-                Item::Separator(_) => None,
-                Item::Track(TrackItem { uid }) => Some(self.resolve_track_id(uid)?),
-            };
-            let insertable = InsertableRecord::bind(id, track_id, ordering, &created_at, entry);
-            let rows_affected = insertable
-                .insert_into(playlist_entry::table)
-                .execute(self.as_mut())
-                .map_err(repo_error)?;
-            debug_assert_eq!(1, rows_affected);
-        }
-        Ok(())
+        insert_playlist_entries_at(self, id, max_ordering.saturating_add(1), new_entries)
     }
 
     fn prepend_playlist_entries(&mut self, id: RecordId, new_entries: &[Entry]) -> RepoResult<()> {
-        use playlist_entry_db::{models::*, schema::*};
         if new_entries.is_empty() {
             return Ok(());
         }
         let min_ordering = min_playlist_entry_ordering(self, id)?.unwrap_or(0);
         // TODO: Ordering range checks and adjustments when needed!
-        debug_assert!(new_entries.len() as i64 >= 0);
-        let mut ordering = min_ordering.saturating_sub(new_entries.len() as i64);
-        let created_at = UtcDateTimeMs::now();
-        for entry in new_entries {
-            let track_id = match &entry.item {
-                Item::Separator(_) => None,
-                Item::Track(TrackItem { uid }) => Some(self.resolve_track_id(uid)?),
-            };
-            let insertable = InsertableRecord::bind(id, track_id, ordering, &created_at, entry);
-            let rows_affected = insertable
-                .insert_into(playlist_entry::table)
-                .execute(self.as_mut())
-                .map_err(repo_error)?;
-            debug_assert_eq!(1, rows_affected);
-            ordering = ordering.saturating_add(1);
-        }
-        Ok(())
+        let first_ordering = min_ordering.saturating_sub(new_entries.len() as i64);
+        insert_playlist_entries_at(self, id, first_ordering, new_entries)
     }
 
     fn remove_playlist_entries(
@@ -533,18 +482,10 @@ impl EntryRepo for crate::Connection<'_> {
             .select(playlist_entry::row_id)
             .order_by(playlist_entry::ordering)
             .offset(offset)
-            .limit(limit);
-        // TODO: Using the subelect in the delete statement without temporarily
-        // loading the corresponding row ids didn't work.
-        // let delete_target =
-        //    playlist_entry::table.filter(playlist_entry::row_id.eq_any(delete_row_ids_subselect));
-        let delete_target = playlist_entry::table.filter(
-            playlist_entry::row_id.eq_any(
-                delete_row_ids_subselect
-                    .load::<i64>(self.as_mut())
-                    .map_err(repo_error)?,
-            ),
-        );
+            .limit(limit)
+            .into_boxed();
+        let delete_target =
+            playlist_entry::table.filter(playlist_entry::row_id.eq_any(delete_row_ids_subselect));
         let rows_deleted: usize = diesel::delete(delete_target)
             .execute(self.as_mut())
             .map_err(repo_error)?;
@@ -580,7 +521,7 @@ impl EntryRepo for crate::Connection<'_> {
         before_index: usize,
         new_entries: &[Entry],
     ) -> RepoResult<()> {
-        use playlist_entry_db::{models::*, schema::*};
+        use playlist_entry_db::schema::*;
         if new_entries.is_empty() {
             return Ok(());
         }
@@ -600,7 +541,7 @@ impl EntryRepo for crate::Connection<'_> {
         } else {
             None
         };
-        // Reordering is only needed if one or more entries follow the deleted range
+        // Reordering is only needed if one or more entries follow the inserted range
         let next_ordering = playlist_entry::table
             .filter(playlist_entry::playlist_id.eq(RowId::from(id)))
             .select(playlist_entry::ordering)
@@ -609,51 +550,32 @@ impl EntryRepo for crate::Connection<'_> {
             .first::<i64>(self.as_mut())
             .optional()
             .map_err(repo_error)?;
-        debug_assert!(new_entries.len() as i64 >= 0);
-        let new_ordering_range = if let Some(next_ordering) = next_ordering {
-            // TODO: Ordering range checks and adjustments when needed!
-            let prev_ordering =
-                prev_ordering.unwrap_or((next_ordering - 1) - new_entries.len() as i64);
-            let new_ordering_range =
-                (prev_ordering + 1)..(prev_ordering + 1 + new_entries.len() as i64);
-            debug_assert!(new_ordering_range.start <= new_ordering_range.end);
-            if next_ordering < new_ordering_range.end {
-                // Shift subsequent entries
-                let delta_ordering = new_ordering_range.end - next_ordering;
-                let rows_updated =
-                    shift_playlist_entries_forward(self, id, next_ordering, delta_ordering)?;
-                log::debug!(
-                    "Reordered {rows_updated} entries of playlist {row_id} before inserting \
-                     {num_new_entries} entries",
-                    row_id = RowId::from(id),
-                    num_new_entries = new_entries.len(),
-                );
-            }
-            new_ordering_range
-        } else {
-            // TODO: Ordering range checks and adjustments when needed!
-            let prev_ordering = prev_ordering.unwrap_or(-1);
-            let new_ordering_range =
-                (prev_ordering + 1)..((prev_ordering + 1) + new_entries.len() as i64);
-            debug_assert!(new_ordering_range.start <= new_ordering_range.end);
-            new_ordering_range
+        let num_new_entries = new_entries.len() as i64;
+        debug_assert!(num_new_entries >= 0);
+        // TODO: Ordering range checks and adjustments when needed!
+        let first_ordering = match (prev_ordering, next_ordering) {
+            (Some(prev_ordering), _) => prev_ordering + 1,
+            (None, Some(next_ordering)) => next_ordering - num_new_entries,
+            (None, None) => 0,
         };
-        let mut ordering = new_ordering_range.start;
-        let created_at = UtcDateTimeMs::now();
-        for entry in new_entries {
-            let track_id = match &entry.item {
-                Item::Separator(_) => None,
-                Item::Track(TrackItem { uid }) => Some(self.resolve_track_id(uid)?),
-            };
-            let insertable = InsertableRecord::bind(id, track_id, ordering, &created_at, entry);
-            let rows_affected = insertable
-                .insert_into(playlist_entry::table)
-                .execute(self.as_mut())
-                .map_err(repo_error)?;
-            debug_assert_eq!(1, rows_affected);
-            ordering = ordering.saturating_add(1);
+        let end_ordering = first_ordering + num_new_entries;
+        if let Some(next_ordering) = next_ordering
+            && next_ordering < end_ordering
+        {
+            // Shift subsequent entries
+            let rows_updated = shift_playlist_entries_forward(
+                self,
+                id,
+                next_ordering,
+                end_ordering - next_ordering,
+            )?;
+            log::debug!(
+                "Reordered {rows_updated} entries of playlist {row_id} before inserting \
+                 {num_new_entries} entries",
+                row_id = RowId::from(id),
+            );
         }
-        Ok(())
+        insert_playlist_entries_at(self, id, first_ordering, new_entries)
     }
 
     fn copy_all_playlist_entries(
@@ -661,21 +583,36 @@ impl EntryRepo for crate::Connection<'_> {
         source_id: RecordId,
         target_id: RecordId,
     ) -> RepoResult<usize> {
-        use playlist_entry_db::{models::*, schema::*};
-        let records = load_playlist_entry_records(self, source_id)?;
-        let copied_count = records.len();
-        let created_at = UtcDateTimeMs::now();
-        for record in records {
-            let (_id, ordering, track_id, entry) = record.into();
-            let insertable =
-                InsertableRecord::bind(target_id, track_id, ordering, &created_at, &entry);
-            let rows_affected = insertable
-                .insert_into(playlist_entry::table)
-                .execute(self.as_mut())
-                .map_err(repo_error)?;
-            debug_assert_eq!(1, rows_affected);
-        }
-        Ok(copied_count)
+        use playlist_entry_db::schema::*;
+        let created_ms = UtcDateTimeMs::now().unix_timestamp_millis();
+        let source_entries = playlist_entry::table
+            .filter(playlist_entry::playlist_id.eq(RowId::from(source_id)))
+            .select((
+                created_ms.into_sql::<BigInt>(),
+                created_ms.into_sql::<BigInt>(),
+                RowId::from(target_id).into_sql::<BigInt>(),
+                playlist_entry::track_id,
+                playlist_entry::ordering,
+                playlist_entry::added_ms,
+                playlist_entry::title,
+                playlist_entry::notes,
+                playlist_entry::item_data,
+            ));
+        diesel::insert_into(playlist_entry::table)
+            .values(source_entries)
+            .into_columns((
+                playlist_entry::row_created_ms,
+                playlist_entry::row_updated_ms,
+                playlist_entry::playlist_id,
+                playlist_entry::track_id,
+                playlist_entry::ordering,
+                playlist_entry::added_ms,
+                playlist_entry::title,
+                playlist_entry::notes,
+                playlist_entry::item_data,
+            ))
+            .execute(self.as_mut())
+            .map_err(repo_error)
     }
 }
 

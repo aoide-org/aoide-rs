@@ -33,7 +33,7 @@ macro_rules! record_id_newtype {
 }
 
 macro_rules! entity_repo_trait_common_functions {
-    ($record_id_type:ident, $entity_type:ident, $entity_uid_type:ident, $entity_header_type:ident, $entity_type_name:ident) => {
+    ($record_id_type:ident, $entity_type:ident, $entity_uid_type:ident, $entity_type_name:ident) => {
         paste::paste! {
             fn [<resolve_ $entity_type_name:lower _id>](&mut self, uid: &$entity_uid_type) -> $crate::RepoResult<$record_id_type> {
                 self.[<resolve_ $entity_type_name:lower _entity_revision>](uid)
@@ -43,12 +43,6 @@ macro_rules! entity_repo_trait_common_functions {
             fn [<resolve_ $entity_type_name:lower _entity_revision>](
                 &mut self,
                 uid: &$entity_uid_type,
-            ) -> $crate::RepoResult<(crate::RecordHeader<$record_id_type>, aoide_core::EntityRevision)>;
-
-            fn [<touch_ $entity_type_name:lower _entity_revision>](
-                &mut self,
-                entity_header: &$entity_header_type,
-                updated_at: aoide_core::util::clock::UtcDateTimeMs,
             ) -> $crate::RepoResult<(crate::RecordHeader<$record_id_type>, aoide_core::EntityRevision)>;
 
             fn [<update_ $entity_type_name:lower _entity_revision>](

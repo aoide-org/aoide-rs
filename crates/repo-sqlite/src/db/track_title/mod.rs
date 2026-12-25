@@ -11,10 +11,10 @@ use aoide_repo::{RepoResult, track::RecordId};
 use crate::util::decode_repr;
 
 #[derive(Debug)]
-pub struct Record {
-    pub track_id: RecordId,
-    pub scope: Scope,
-    pub title: Title,
+pub(crate) struct Record {
+    pub(crate) track_id: RecordId,
+    pub(crate) scope: Scope,
+    pub(crate) title: Title,
 }
 
 pub(crate) const fn encode_kind(value: Kind) -> i16 {

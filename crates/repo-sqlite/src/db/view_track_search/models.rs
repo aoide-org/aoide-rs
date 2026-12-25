@@ -3,33 +3,33 @@
 
 use diesel::prelude::*;
 use nonicle::Canonical;
-use semval::prelude::*;
 
 use aoide_core::{
     Track, TrackBody, TrackEntity, TrackHeader,
-    audio::{BitrateBpsValue, DurationMsValue, LoudnessLufsValue, SampleRateHzValue},
     music::{
         beat::{BeatUnit, BeatsPerMeasure, TimeSignature},
         key::KeySignature,
         tempo::{TempoBpm, TempoBpmValue},
     },
     track::{album::Album, index::*, metric::*},
-    util::{clock::*, color::*},
+    util::clock::*,
 };
-use aoide_repo::{RepoResult, media::source::RecordId as MediaSourceId, track::RecordHeader};
+use aoide_repo::{RepoResult, track::RecordHeader};
 
 use crate::{
     RowId,
     db::track::{EntityPreload, decode_advisory_rating, decode_album_kind, decode_music_key_code},
     util::{
-        clock::parse_datetime_opt,
-        entity::{decode_entity_header, decode_entity_revision},
+        clock::decode_date_or_date_time,
+        color::decode_color,
+        entity::{decode_entity_header, decode_entity_revision, decode_record_header},
     },
 };
 
 use super::schema::*;
 
-#[derive(Debug, Queryable, Identifiable)]
+/// The columns that are needed for loading a track.
+#[derive(Debug, Queryable, Selectable, Identifiable)]
 #[diesel(table_name = view_track_search, primary_key(row_id))]
 pub struct QueryableRecord {
     pub row_id: RowId,
@@ -65,48 +65,6 @@ pub struct QueryableRecord {
     pub music_flags: i16,
     pub color_rgb: Option<i32>,
     pub color_idx: Option<i16>,
-    pub sort_track_artist: Option<String>,
-    pub sort_album_artist: Option<String>,
-    pub sort_track_title: Option<String>,
-    pub sort_album_title: Option<String>,
-    pub collection_id: RowId,
-    pub collected_ms: TimestampMillis,
-    pub content_link_path: String,
-    pub content_type: String,
-    pub artwork_data_size: Option<i64>,
-    pub artwork_image_width: Option<i16>,
-    pub artwork_image_height: Option<i16>,
-    pub audio_duration_ms: Option<DurationMsValue>,
-    pub audio_channel_count: Option<i16>,
-    pub audio_channel_mask: Option<i32>,
-    pub audio_samplerate_hz: Option<SampleRateHzValue>,
-    pub audio_bitrate_bps: Option<BitrateBpsValue>,
-    pub audio_loudness_lufs: Option<LoudnessLufsValue>,
-}
-
-impl From<QueryableRecord> for (MediaSourceId, RecordHeader, TrackHeader) {
-    fn from(from: QueryableRecord) -> Self {
-        let QueryableRecord {
-            row_id,
-            row_created_ms,
-            row_updated_ms,
-            entity_uid,
-            entity_rev,
-            media_source_id,
-            ..
-        } = from;
-        let record_header = RecordHeader {
-            id: row_id.into(),
-            created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-            updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-        };
-        let entity_header = decode_entity_header(&entity_uid, entity_rev);
-        (
-            media_source_id.into(),
-            record_header,
-            TrackHeader::from_untyped(entity_header),
-        )
-    }
 }
 
 #[expect(clippy::too_many_lines)] // TODO
@@ -157,59 +115,18 @@ pub(crate) fn load_repo_entity(
         music_flags,
         color_rgb,
         color_idx,
-        ..
     } = queryable;
-    let header = RecordHeader {
-        id: row_id.into(),
-        created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-        updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-    };
+    let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
     let entity_hdr = decode_entity_header(&entity_uid, entity_rev);
     let last_synchronized_rev = last_synchronized_rev.map(decode_entity_revision);
-    let recorded_at = if let Some(recorded_at) = recorded_at {
-        let recorded_at = parse_datetime_opt(Some(recorded_at.as_str()), recorded_ms);
-        debug_assert_eq!(
-            recorded_at.map(|recorded_at| YyyyMmDdDate::from_date(recorded_at.date())),
-            recorded_at_yyyymmdd.map(YyyyMmDdDate::new_unchecked),
-        );
-        recorded_at.map(Into::into)
-    } else {
-        recorded_at_yyyymmdd
-            .map(YyyyMmDdDate::new_unchecked)
-            .map(Into::into)
-    };
-    debug_assert!(recorded_at.as_ref().is_none_or(DateOrDateTime::is_valid));
-    let released_at = if let Some(released_at) = released_at {
-        let released_at = parse_datetime_opt(Some(released_at.as_str()), released_ms);
-        debug_assert_eq!(
-            released_at.map(|released_at| YyyyMmDdDate::from_date(released_at.date())),
-            released_at_yyyymmdd.map(YyyyMmDdDate::new_unchecked),
-        );
-        released_at.map(Into::into)
-    } else {
-        released_at_yyyymmdd
-            .map(YyyyMmDdDate::new_unchecked)
-            .map(Into::into)
-    };
-    debug_assert!(released_at.as_ref().is_none_or(DateOrDateTime::is_valid));
-    let released_orig_at = if let Some(released_orig_at) = released_orig_at {
-        let released_orig_at =
-            parse_datetime_opt(Some(released_orig_at.as_str()), released_orig_ms);
-        debug_assert_eq!(
-            released_orig_at
-                .map(|released_orig_at| YyyyMmDdDate::from_date(released_orig_at.date())),
-            released_orig_at_yyyymmdd.map(YyyyMmDdDate::new_unchecked),
-        );
-        released_orig_at.map(Into::into)
-    } else {
-        released_orig_at_yyyymmdd
-            .map(YyyyMmDdDate::new_unchecked)
-            .map(Into::into)
-    };
-    debug_assert!(
-        released_orig_at
-            .as_ref()
-            .is_none_or(DateOrDateTime::is_valid)
+    let recorded_at =
+        decode_date_or_date_time(recorded_at.as_deref(), recorded_ms, recorded_at_yyyymmdd);
+    let released_at =
+        decode_date_or_date_time(released_at.as_deref(), released_ms, released_at_yyyymmdd);
+    let released_orig_at = decode_date_or_date_time(
+        released_orig_at.as_deref(),
+        released_orig_ms,
+        released_orig_at_yyyymmdd,
     );
     let advisory_rating = advisory_rating.map(decode_advisory_rating).transpose()?;
     let album_kind = album_kind.map(decode_album_kind).transpose()?;
@@ -253,14 +170,7 @@ pub(crate) fn load_repo_entity(
         time_signature,
         flags: MetricsFlags::from_bits_truncate(music_flags as u8),
     };
-    let color = if let Some(color_rgb) = color_rgb {
-        debug_assert!(color_idx.is_none());
-        let rgb_color = RgbColor::new(color_rgb as RgbColorCode);
-        debug_assert!(rgb_color.is_valid());
-        Some(Color::Rgb(rgb_color))
-    } else {
-        color_idx.map(|idx| Color::Index(idx as ColorIndex))
-    };
+    let color = decode_color(color_rgb, color_idx);
     let track = Track {
         media_source,
         recorded_at,

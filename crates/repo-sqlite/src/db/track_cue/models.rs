@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use diesel::prelude::*;
-use semval::prelude::*;
 
 use aoide_core::{
     audio::{PositionMs, PositionMsValue},
     track::cue::*,
-    util::color::*,
 };
 
-use crate::RowId;
+use crate::{
+    RowId,
+    util::{
+        color::{decode_color, encode_color},
+        decode_repr,
+    },
+};
 
 use super::{Record, RecordId, schema::*};
 
@@ -33,10 +37,10 @@ pub struct QueryableRecord {
     pub flags: i16,
 }
 
-impl From<QueryableRecord> for (RecordId, Record) {
+impl From<QueryableRecord> for Record {
     fn from(from: QueryableRecord) -> Self {
         let QueryableRecord {
-            row_id,
+            row_id: _,
             track_id,
             bank_idx,
             slot_idx,
@@ -54,12 +58,9 @@ impl From<QueryableRecord> for (RecordId, Record) {
         });
         let out_marker = out_position_ms.map(|position_ms| OutMarker {
             position: PositionMs::new(position_ms),
-            mode: out_mode
-                .map(TryInto::try_into)
-                .transpose()
-                .ok()
-                .flatten()
-                .and_then(OutMode::from_repr),
+            mode: out_mode.and_then(|out_mode| {
+                decode_repr(out_mode, OutMode::from_repr, "track cue OutMode").ok()
+            }),
         });
         let cue = Cue {
             bank_index: bank_idx,
@@ -68,26 +69,18 @@ impl From<QueryableRecord> for (RecordId, Record) {
             out_marker,
             kind,
             label,
-            color: if let Some(color_rgb) = color_rgb {
-                debug_assert!(color_idx.is_none());
-                let rgb_color = RgbColor::new(color_rgb as RgbColorCode);
-                debug_assert!(rgb_color.is_valid());
-                Some(Color::Rgb(rgb_color))
-            } else {
-                color_idx.map(|idx| Color::Index(idx as ColorIndex))
-            },
+            color: decode_color(color_rgb, color_idx),
             flags: CueFlags::from_bits_truncate(flags as u8),
         };
-        let record = Record {
+        Self {
             track_id: track_id.into(),
             cue,
-        };
-        (row_id.into(), record)
+        }
     }
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = track_cue)]
+#[diesel(table_name = track_cue, treat_none_as_default_value = false)]
 pub struct InsertableRecord<'a> {
     pub track_id: RowId,
     pub bank_idx: BankIndex,
@@ -114,6 +107,7 @@ impl<'a> InsertableRecord<'a> {
             color,
             flags,
         } = cue;
+        let (color_rgb, color_idx) = encode_color(*color);
         let in_position = in_marker.as_ref().map(|InMarker { position }| *position);
         let (out_position, out_mode) = out_marker
             .clone()
@@ -127,18 +121,10 @@ impl<'a> InsertableRecord<'a> {
             in_position_ms: in_position.map(PositionMs::value),
             out_position_ms: out_position.map(PositionMs::value),
             out_mode: out_mode.map(|out_mode| out_mode as _),
-            kind: kind.as_ref().map(String::as_str),
-            label: label.as_ref().map(String::as_str),
-            color_rgb: if let Some(Color::Rgb(color)) = color {
-                Some(color.code().cast_signed())
-            } else {
-                None
-            },
-            color_idx: if let Some(Color::Index(index)) = color {
-                Some(*index)
-            } else {
-                None
-            },
+            kind: kind.as_deref(),
+            label: label.as_deref(),
+            color_rgb,
+            color_idx,
             flags: i16::from(flags.bits()),
         }
     }

@@ -30,7 +30,11 @@ use aoide_core::{
 };
 use aoide_repo::{CollectionId, media::source::RecordHeader};
 
-use crate::{RowId, db::media_source::ArtworkSource, util::clock::parse_datetime};
+use crate::{
+    RowId,
+    db::media_source::ArtworkSource,
+    util::{clock::parse_datetime, entity::decode_record_header},
+};
 
 use super::{decode_apic_type, encode_apic_type, schema::*};
 
@@ -194,11 +198,7 @@ impl TryFrom<QueryableRecord> for (RecordHeader, Source) {
             artwork_image_height.is_some()
         );
 
-        let header = RecordHeader {
-            id: row_id.into(),
-            created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-            updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-        };
+        let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
 
         let collected_at = parse_datetime(&collected_at, collected_ms);
         let content_type = content_type.parse()?;
@@ -225,12 +225,10 @@ impl TryFrom<QueryableRecord> for (RecordHeader, Source) {
     }
 }
 
-#[derive(Debug, Insertable)]
-#[diesel(table_name = media_source)]
-pub struct InsertableRecord<'a> {
-    pub row_created_ms: TimestampMillis,
-    pub row_updated_ms: TimestampMillis,
-    pub collection_id: RowId,
+/// Columns that are both inserted and updated.
+#[derive(Debug, Insertable, AsChangeset)]
+#[diesel(table_name = media_source, treat_none_as_null = true, treat_none_as_default_value = false)]
+pub struct SourceColumns<'a> {
     pub collected_at: String,
     pub collected_ms: TimestampMillis,
     pub content_link_rev: Option<ContentRevisionSignedValue>,
@@ -248,21 +246,16 @@ pub struct InsertableRecord<'a> {
     pub artwork_uri: Option<&'a str>,
     pub artwork_apic_type: Option<i16>,
     pub artwork_media_type: Option<String>,
-    pub artwork_data_size: Option<i64>,
     pub artwork_digest: Option<&'a [u8]>,
+    pub artwork_data_size: Option<i64>,
     pub artwork_image_width: Option<i16>,
     pub artwork_image_height: Option<i16>,
     pub artwork_color: Option<i32>,
     pub artwork_thumbnail: Option<&'a [u8]>,
 }
 
-impl<'a> InsertableRecord<'a> {
-    #[expect(clippy::too_many_lines)] // TODO
-    pub fn bind(
-        created_at: UtcDateTimeMs,
-        collection_id: CollectionId,
-        created_source: &'a Source,
-    ) -> Self {
+impl<'a> SourceColumns<'a> {
+    fn bind(source: &'a Source) -> Self {
         let Source {
             collected_at,
             content:
@@ -278,12 +271,8 @@ impl<'a> InsertableRecord<'a> {
                     metadata_flags: content_metadata_flags,
                 },
             artwork,
-        } = created_source;
-        let audio_metadata = {
-            match content_metadata {
-                ContentMetadata::Audio(audio_metadata) => Some(audio_metadata),
-            }
-        };
+        } = source;
+        let ContentMetadata::Audio(audio_metadata) = content_metadata;
         let (artwork_source, artwork_uri, artwork_image) =
             artwork
                 .as_ref()
@@ -334,34 +323,22 @@ impl<'a> InsertableRecord<'a> {
             artwork_color = None;
             artwork_thumbnail = None;
         }
-        let row_created_updated_ms = created_at.unix_timestamp_millis();
         Self {
-            row_created_ms: row_created_updated_ms,
-            row_updated_ms: row_created_updated_ms,
-            collection_id: collection_id.into(),
             collected_at: collected_at.to_string(),
             collected_ms: collected_at.to_utc().unix_timestamp_millis(),
             content_link_path: content_link_path.as_str(),
             content_link_rev: content_link_rev.map(ContentRevision::to_signed_value),
             content_type: content_type.to_string(),
-            content_digest: content_digest.as_ref().map(Vec::as_slice),
+            content_digest: content_digest.as_deref(),
             content_metadata_flags: i16::from(content_metadata_flags.bits()),
-            audio_duration_ms: audio_metadata
-                .and_then(|audio| audio.duration)
-                .map(DurationMs::value),
+            audio_duration_ms: audio_metadata.duration.map(DurationMs::value),
             audio_channel_count: audio_metadata
-                .and_then(|audio| audio.channels)
+                .channels
                 .map(|channels| channels.count().value().cast_signed()),
-            audio_samplerate_hz: audio_metadata
-                .and_then(|audio| audio.sample_rate)
-                .map(SampleRateHz::value),
-            audio_bitrate_bps: audio_metadata
-                .and_then(|audio| audio.bitrate)
-                .map(BitrateBps::value),
-            audio_loudness_lufs: audio_metadata
-                .and_then(|audio| audio.loudness)
-                .map(LoudnessLufs::value),
-            audio_encoder: audio_metadata.and_then(|audio| audio.encoder.as_deref()),
+            audio_samplerate_hz: audio_metadata.sample_rate.map(SampleRateHz::value),
+            audio_bitrate_bps: audio_metadata.bitrate.map(BitrateBps::value),
+            audio_loudness_lufs: audio_metadata.loudness.map(LoudnessLufs::value),
+            audio_encoder: audio_metadata.encoder.as_deref(),
             artwork_source: artwork_source.map(ArtworkSource::encode),
             artwork_uri,
             artwork_apic_type,
@@ -376,149 +353,52 @@ impl<'a> InsertableRecord<'a> {
     }
 }
 
+#[derive(Debug, Insertable)]
+#[diesel(table_name = media_source)]
+pub struct InsertableRecord<'a> {
+    pub row_created_ms: TimestampMillis,
+    pub row_updated_ms: TimestampMillis,
+    pub collection_id: RowId,
+    // FIXME: `audio_channel_mask` is not inserted, only updated.
+    #[diesel(embed)]
+    pub columns: SourceColumns<'a>,
+}
+
+impl<'a> InsertableRecord<'a> {
+    pub fn bind(
+        created_at: UtcDateTimeMs,
+        collection_id: CollectionId,
+        created_source: &'a Source,
+    ) -> Self {
+        let row_created_updated_ms = created_at.unix_timestamp_millis();
+        Self {
+            row_created_ms: row_created_updated_ms,
+            row_updated_ms: row_created_updated_ms,
+            collection_id: collection_id.into(),
+            columns: SourceColumns::bind(created_source),
+        }
+    }
+}
+
 #[derive(Debug, AsChangeset)]
 #[diesel(table_name = media_source, treat_none_as_null = true)]
 pub struct UpdatableRecord<'a> {
     pub row_updated_ms: TimestampMillis,
-    pub collected_at: String,
-    pub collected_ms: TimestampMillis,
-    pub content_link_rev: Option<ContentRevisionSignedValue>,
-    pub content_link_path: &'a str,
-    pub content_type: String,
-    pub content_digest: Option<&'a [u8]>,
-    pub content_metadata_flags: i16,
-    pub audio_duration_ms: Option<DurationMsValue>,
-    pub audio_channel_count: Option<i16>,
     pub audio_channel_mask: Option<i32>,
-    pub audio_samplerate_hz: Option<SampleRateHzValue>,
-    pub audio_bitrate_bps: Option<BitrateBpsValue>,
-    pub audio_loudness_lufs: Option<LoudnessLufsValue>,
-    pub audio_encoder: Option<&'a str>,
-    pub artwork_source: Option<i16>,
-    pub artwork_uri: Option<&'a str>,
-    pub artwork_apic_type: Option<i16>,
-    pub artwork_media_type: Option<String>,
-    pub artwork_digest: Option<&'a [u8]>,
-    pub artwork_data_size: Option<i64>,
-    pub artwork_image_width: Option<i16>,
-    pub artwork_image_height: Option<i16>,
-    pub artwork_color: Option<i32>,
-    pub artwork_thumbnail: Option<&'a [u8]>,
+    #[diesel(embed)]
+    pub columns: SourceColumns<'a>,
 }
 
-#[expect(clippy::too_many_lines)] // TODO
 impl<'a> UpdatableRecord<'a> {
     pub fn bind(updated_at: UtcDateTimeMs, updated_source: &'a Source) -> Self {
-        let Source {
-            collected_at,
-            content:
-                Content {
-                    link:
-                        ContentLink {
-                            path: content_link_path,
-                            rev: content_link_rev,
-                        },
-                    r#type: content_type,
-                    digest: content_digest,
-                    metadata: content_metadata,
-                    metadata_flags: content_metadata_flags,
-                },
-            artwork,
-        } = updated_source;
-        let audio_metadata = {
-            match content_metadata {
-                ContentMetadata::Audio(audio_metadata) => Some(audio_metadata),
-            }
-        };
-        let (artwork_source, artwork_uri, artwork_image) =
-            artwork
-                .as_ref()
-                .map_or((None, None, None), |artwork| match artwork {
-                    Artwork::Missing => (Some(ArtworkSource::Missing), None, None),
-                    Artwork::Unsupported => (Some(ArtworkSource::Unsupported), None, None),
-                    Artwork::Irregular => (Some(ArtworkSource::Irregular), None, None),
-                    Artwork::Embedded(EmbeddedArtwork { image }) => {
-                        (Some(ArtworkSource::Embedded), None, Some(image))
-                    }
-                    Artwork::Linked(LinkedArtwork { uri, image }) => {
-                        (Some(ArtworkSource::Linked), Some(uri.as_str()), Some(image))
-                    }
-                });
-        let artwork_apic_type;
-        let artwork_media_type;
-        let artwork_data_size;
-        let artwork_digest;
-        let artwork_image_width;
-        let artwork_image_height;
-        let artwork_color;
-        let artwork_thumbnail;
-        if let Some(image) = artwork_image {
-            let ArtworkImage {
-                apic_type,
-                media_type,
-                data_size,
-                digest,
-                image_size,
-                color,
-                thumbnail,
-            } = image;
-            artwork_apic_type = Some(*apic_type as _);
-            artwork_media_type = Some(media_type.to_string());
-            artwork_data_size = Some(*data_size as _);
-            artwork_digest = digest.as_ref().map(|x| &x[..]);
-            artwork_image_width = image_size.map(|size| size.width as _);
-            artwork_image_height = image_size.map(|size| size.height as _);
-            artwork_color = color.map(|color| color.code() as _);
-            artwork_thumbnail = thumbnail.as_ref().map(|x| &x[..]);
-        } else {
-            artwork_apic_type = None;
-            artwork_media_type = None;
-            artwork_data_size = None;
-            artwork_digest = None;
-            artwork_image_width = None;
-            artwork_image_height = None;
-            artwork_color = None;
-            artwork_thumbnail = None;
-        }
+        let ContentMetadata::Audio(audio_metadata) = &updated_source.content.metadata;
         Self {
             row_updated_ms: updated_at.unix_timestamp_millis(),
-            collected_at: collected_at.to_string(),
-            collected_ms: collected_at.to_utc().unix_timestamp_millis(),
-            content_link_path: content_link_path.as_str(),
-            content_link_rev: content_link_rev.map(ContentRevision::to_signed_value),
-            content_type: content_type.to_string(),
-            content_digest: content_digest.as_ref().map(Vec::as_slice),
-            content_metadata_flags: i16::from(content_metadata_flags.bits()),
-            audio_duration_ms: audio_metadata
-                .and_then(|audio| audio.duration)
-                .map(DurationMs::value),
-            audio_channel_count: audio_metadata
-                .and_then(|audio| audio.channels)
-                .map(|channels| channels.count().value() as _),
             audio_channel_mask: audio_metadata
-                .and_then(|audio| audio.channels)
+                .channels
                 .and_then(Channels::flags)
                 .map(|flags| flags.bits() as _),
-            audio_samplerate_hz: audio_metadata
-                .and_then(|audio| audio.sample_rate)
-                .map(SampleRateHz::value),
-            audio_bitrate_bps: audio_metadata
-                .and_then(|audio| audio.bitrate)
-                .map(BitrateBps::value),
-            audio_loudness_lufs: audio_metadata
-                .and_then(|audio| audio.loudness)
-                .map(LoudnessLufs::value),
-            audio_encoder: audio_metadata.and_then(|audio| audio.encoder.as_deref()),
-            artwork_source: artwork_source.map(ArtworkSource::encode),
-            artwork_uri,
-            artwork_apic_type,
-            artwork_media_type,
-            artwork_data_size,
-            artwork_digest,
-            artwork_image_width,
-            artwork_image_height,
-            artwork_color,
-            artwork_thumbnail,
+            columns: SourceColumns::bind(updated_source),
         }
     }
 }

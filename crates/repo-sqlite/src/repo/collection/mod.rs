@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use anyhow::anyhow;
 use diesel::prelude::*;
 
 use aoide_core::{
-    Collection, CollectionEntity, CollectionHeader, CollectionUid, EntityRevision,
+    Collection, CollectionEntity, CollectionUid, EntityRevision,
     media::content::{ContentPath, ContentPathConfig, VirtualFilePathConfig},
     util::clock::*,
 };
@@ -18,7 +17,6 @@ use aoide_core_api::{
 use aoide_repo::{
     CollectionId, RepoError, RepoResult, ReservableRecordCollector,
     collection::{EntityRepo, KindFilter, MediaSourceRootUrlFilter, RecordHeader},
-    fetch_and_collect_filtered_records,
 };
 
 use crate::{
@@ -32,11 +30,11 @@ use crate::{
         playlist::schema::*,
         track::schema::*,
     },
-    repo_error,
+    ensure_single_row_affected, repo_error,
     util::{
         apply_pagination,
-        entity::{decode_entity_revision, encode_entity_revision, encode_entity_uid},
-        sql_column_substr_prefix_eq,
+        entity::{decode_entity_revision, decode_record_header, encode_entity_uid},
+        sql_column_is_prefix_of, sql_column_substr_prefix_eq,
     },
 };
 
@@ -93,7 +91,7 @@ fn store_vfs(db: &mut Connection<'_>, id: CollectionId, collection: &Collection)
     };
     purge_vfs_excluded_content_paths(db, id, excluded_paths)?;
     for excluded_path in excluded_paths {
-        let record = UpsertableVfsExcludedContentPathRecord {
+        let record = InsertableVfsExcludedContentPathRecord {
             collection_id: RowId::from(id),
             excluded_content_path: excluded_path.as_str(),
         };
@@ -120,11 +118,7 @@ impl EntityRepo for Connection<'_> {
             .get_result::<(RowId, TimestampMillis, TimestampMillis, i64)>(self.as_mut())
             .map_err(repo_error)
             .map(|(row_id, row_created_ms, row_updated_ms, entity_rev)| {
-                let header = RecordHeader {
-                    id: row_id.into(),
-                    created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-                    updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-                };
+                let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
                 (header, decode_entity_revision(entity_rev))
             })
     }
@@ -135,37 +129,14 @@ impl EntityRepo for Connection<'_> {
         created_entity: &CollectionEntity,
     ) -> RepoResult<CollectionId> {
         let insertable = InsertableRecord::bind(created_at, created_entity);
-        let query = insertable.insert_into(collection::table);
-        let rows_affected = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert_eq!(1, rows_affected);
-        let id = self.resolve_collection_id(&created_entity.hdr.uid)?;
+        let id = insertable
+            .insert_into(collection::table)
+            .returning(collection::row_id)
+            .get_result::<RowId>(self.as_mut())
+            .map_err(repo_error)?
+            .into();
         store_vfs(self, id, &created_entity.body)?;
         Ok(id)
-    }
-
-    fn touch_collection_entity_revision(
-        &mut self,
-        entity_header: &CollectionHeader,
-        updated_at: UtcDateTimeMs,
-    ) -> RepoResult<(RecordHeader, EntityRevision)> {
-        let CollectionHeader { uid, rev } = entity_header;
-        let next_rev = rev
-            .next()
-            .ok_or_else(|| RepoError::Other(anyhow!("no next revision")))?;
-        let touchable = TouchableRecord::bind(updated_at, next_rev);
-        let encoded_uid = encode_entity_uid(uid);
-        let target = collection::table
-            .filter(collection::entity_uid.eq(encoded_uid.as_str()))
-            .filter(collection::entity_rev.eq(encode_entity_revision(*rev)));
-        let query = diesel::update(target).set(&touchable);
-        let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        let resolved = self.resolve_collection_entity_revision(uid)?;
-        if rows_affected < 1 {
-            // Resolved by UID, but not touched due to revision conflict
-            return Err(RepoError::Conflict);
-        }
-        Ok(resolved)
     }
 
     fn update_collection_entity(
@@ -179,12 +150,8 @@ impl EntityRepo for Connection<'_> {
         let target = collection::table.filter(collection::row_id.eq(RowId::from(id)));
         let query = diesel::update(target).set(&updatable);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        store_vfs(self, id, &updated_entity.body)?;
-        Ok(())
+        ensure_single_row_affected(rows_affected)?;
+        store_vfs(self, id, &updated_entity.body)
     }
 
     fn load_collection_entity(
@@ -200,7 +167,6 @@ impl EntityRepo for Connection<'_> {
         Ok((record_header, entity))
     }
 
-    #[expect(clippy::too_many_lines)] // TODO
     fn load_collection_entities(
         &mut self,
         kind_filter: Option<KindFilter<'_>>,
@@ -209,129 +175,65 @@ impl EntityRepo for Connection<'_> {
         pagination: Option<&Pagination>,
         collector: &mut dyn ReservableRecordCollector<Header = RecordHeader, Record = EntityWithSummary>,
     ) -> RepoResult<()> {
-        let kind_filter = kind_filter.as_ref();
-        let fetch = move |db: &mut Connection<'_>, pagination: Option<&_>| {
-            let mut target = collection::table
-                .order_by(collection::row_updated_ms.desc())
-                .into_boxed();
+        let mut target = collection::table
+            .order_by(collection::row_updated_ms.desc())
+            .into_boxed();
 
-            if let Some(kind_filter) = kind_filter {
-                match kind_filter {
-                    KindFilter::IsNone => {
-                        // Note: collection::kind.eq(None) does not match NULL!
-                        // <https://github.com/diesel-rs/diesel/issues/1306>
-                        target = target.filter(collection::kind.is_null());
-                    }
-                    KindFilter::Equal(kind) => {
-                        target = target.filter(collection::kind.eq(kind));
-                    }
-                    KindFilter::NotEqual(kind) => {
-                        target = target.filter(collection::kind.ne(kind));
-                    }
-                }
-            }
-
-            // Media source root URL
-            if let Some(media_source_root_url) = media_source_root_url {
-                match media_source_root_url {
-                    MediaSourceRootUrlFilter::IsNone => {
-                        target = target.filter(collection::media_source_root_url.is_null());
-                    }
-                    MediaSourceRootUrlFilter::Equal(root_url) => {
-                        target =
-                            target.filter(collection::media_source_root_url.eq(root_url.as_str()));
-                    }
-                    MediaSourceRootUrlFilter::NotEqual(root_url) => {
-                        target =
-                            target.filter(collection::media_source_root_url.ne(root_url.as_str()));
-                    }
-                    MediaSourceRootUrlFilter::Prefix(prefix_url) => {
-                        target = target.filter(sql_column_substr_prefix_eq(
-                            "collection.media_source_root_url",
-                            prefix_url.as_str(),
-                        ));
-                    }
-                    MediaSourceRootUrlFilter::PrefixOf(prefix_of_url) => {
-                        if prefix_of_url.as_str().is_empty() {
-                            // Nothing to do
-                            return Ok(Default::default());
-                        }
-                        // Post-fetch filtering (see below)
-                    }
-                }
-            }
-
-            // Pagination
-            if let Some(pagination) = pagination {
-                target = apply_pagination(target, pagination);
-            }
-
-            target
-                .load::<QueryableRecord>(db.as_mut())
-                .map_err(repo_error)
+        // Kind
+        target = match kind_filter {
+            None => target,
+            // Note: collection::kind.eq(None) does not match NULL!
+            // <https://github.com/diesel-rs/diesel/issues/1306>
+            Some(KindFilter::IsNone) => target.filter(collection::kind.is_null()),
+            Some(KindFilter::Equal(kind)) => target.filter(collection::kind.eq(kind)),
+            Some(KindFilter::NotEqual(kind)) => target.filter(collection::kind.ne(kind)),
         };
 
-        let filter_map = move |db: &mut Connection<'_>, record: QueryableRecord| {
-            let (record_header, mut entity) = record.try_into().map_err(RepoError::Other)?;
-            if let Some(media_source_root_url) = media_source_root_url {
-                match media_source_root_url {
-                    MediaSourceRootUrlFilter::IsNone => {
-                        debug_assert!(
-                            entity
-                                .body
-                                .media_source_config
-                                .content_path
-                                .root_url()
-                                .is_none()
-                        );
-                    }
-                    MediaSourceRootUrlFilter::Equal(root_url) => {
-                        debug_assert_eq!(
-                            Some(root_url),
-                            entity.body.media_source_config.content_path.root_url()
-                        );
-                    }
-                    MediaSourceRootUrlFilter::NotEqual(root_url) => {
-                        debug_assert_ne!(
-                            Some(root_url),
-                            entity.body.media_source_config.content_path.root_url()
-                        );
-                    }
-                    MediaSourceRootUrlFilter::Prefix(prefix_url) => {
-                        debug_assert_eq!(
-                            Some(true),
-                            entity
-                                .body
-                                .media_source_config
-                                .content_path
-                                .root_url()
-                                .map(|root_url| root_url.as_str().starts_with(prefix_url.as_str()))
-                        );
-                    }
-                    MediaSourceRootUrlFilter::PrefixOf(prefix_of_url) => {
-                        if let Some(root_url) =
-                            entity.body.media_source_config.content_path.root_url()
-                        {
-                            if !prefix_of_url.as_str().starts_with(root_url.as_str()) {
-                                // Discard
-                                return Ok(None);
-                            }
-                        } else {
-                            // Discard
-                            return Ok(None);
-                        }
-                    }
-                }
+        // Media source root URL
+        target = match media_source_root_url {
+            None => target,
+            Some(MediaSourceRootUrlFilter::IsNone) => {
+                target.filter(collection::media_source_root_url.is_null())
             }
-            restore_vfs(db, record_header.id, &mut entity.body)?;
+            Some(MediaSourceRootUrlFilter::Equal(root_url)) => {
+                target.filter(collection::media_source_root_url.eq(root_url.as_str()))
+            }
+            Some(MediaSourceRootUrlFilter::NotEqual(root_url)) => {
+                target.filter(collection::media_source_root_url.ne(root_url.as_str()))
+            }
+            Some(MediaSourceRootUrlFilter::Prefix(prefix_url)) => {
+                target.filter(sql_column_substr_prefix_eq(
+                    "collection.media_source_root_url",
+                    prefix_url.as_str(),
+                ))
+            }
+            Some(MediaSourceRootUrlFilter::PrefixOf(prefix_of_url)) => target.filter(
+                sql_column_is_prefix_of("collection.media_source_root_url", prefix_of_url.as_str()),
+            ),
+        };
+
+        // Pagination
+        if let Some(pagination) = pagination {
+            target = apply_pagination(target, pagination);
+        }
+
+        let records = target
+            .load::<QueryableRecord>(self.as_mut())
+            .map_err(repo_error)?;
+        collector.reserve(records.len());
+        for record in records {
+            let (record_header, mut entity): (RecordHeader, CollectionEntity) =
+                record.try_into().map_err(RepoError::Other)?;
+            restore_vfs(self, record_header.id, &mut entity.body)?;
             let summary = match load_scope {
                 LoadScope::Entity => None,
-                LoadScope::EntityWithSummary => Some(db.load_collection_summary(record_header.id)?),
+                LoadScope::EntityWithSummary => {
+                    Some(self.load_collection_summary(record_header.id)?)
+                }
             };
-            Ok(Some((record_header, EntityWithSummary { entity, summary })))
-        };
-
-        fetch_and_collect_filtered_records(self, pagination, fetch, filter_map, collector)
+            collector.collect(record_header, EntityWithSummary { entity, summary });
+        }
+        Ok(())
     }
 
     fn load_collection_summary(&mut self, id: CollectionId) -> RepoResult<Summary> {
@@ -374,11 +276,7 @@ impl EntityRepo for Connection<'_> {
         let target = collection::table.filter(collection::row_id.eq(RowId::from(id)));
         let query = diesel::delete(target);
         let rows_affected: usize = query.execute(self.as_mut()).map_err(repo_error)?;
-        debug_assert!(rows_affected <= 1);
-        if rows_affected < 1 {
-            return Err(RepoError::NotFound);
-        }
-        Ok(())
+        ensure_single_row_affected(rows_affected)
     }
 
     fn load_all_kinds(&mut self) -> RepoResult<Vec<String>> {

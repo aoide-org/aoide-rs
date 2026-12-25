@@ -11,10 +11,10 @@ pub(crate) mod models;
 pub(crate) mod schema;
 
 #[derive(Debug)]
-pub struct Record {
-    pub track_id: RecordId,
-    pub scope: Scope,
-    pub actor: Actor,
+pub(crate) struct Record {
+    pub(crate) track_id: RecordId,
+    pub(crate) scope: Scope,
+    pub(crate) actor: Actor,
 }
 
 pub(crate) const fn encode_role(value: Role) -> i16 {

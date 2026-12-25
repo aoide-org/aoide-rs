@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::borrow::Cow;
+
 use derive_more::derive::{Display, Error};
 
 use aoide_core::util::clock::UtcDateTimeMs;
-use aoide_core_api::{Pagination, PaginationOffset};
 
 #[macro_use]
 mod macros;
@@ -17,8 +18,6 @@ pub use self::media::source::RecordId as MediaSourceId;
 
 pub mod playlist;
 pub use self::playlist::RecordId as PlaylistId;
-
-pub mod tag;
 
 pub mod track;
 pub use self::track::RecordId as TrackId;
@@ -103,55 +102,11 @@ impl<H, R> ReservableRecordCollector for RecordsCollector<H, R> {
     }
 }
 
-pub fn fetch_and_collect_filtered_records<R, T, Header, Record, Fetch, FilterMap, Collector>(
-    repo: &mut R,
-    pagination: Option<&Pagination>,
-    mut fetch: Fetch,
-    mut filter_map: FilterMap,
-    collector: &mut Collector,
-) -> RepoResult<()>
-where
-    Fetch: FnMut(&mut R, Option<&Pagination>) -> RepoResult<Vec<T>>,
-    FilterMap: FnMut(&mut R, T) -> RepoResult<Option<(Header, Record)>>,
-    Collector: ReservableRecordCollector<Header = Header, Record = Record> + ?Sized,
-{
-    let mut pagination = pagination.cloned();
-    let () = loop {
-        let fetched_records = fetch(repo, pagination.as_ref())?;
-        if fetched_records.is_empty() {
-            break;
-        }
-        collector.reserve(fetched_records.len());
-        let num_fetched_records = fetched_records.len() as PaginationOffset;
-        let mut num_discarded_records = 0usize;
-        for record in fetched_records {
-            if let Some((header, record)) = filter_map(repo, record)? {
-                collector.collect(header, record);
-            } else {
-                num_discarded_records += 1;
-            }
-        }
-        if num_discarded_records == 0 {
-            break;
-        }
-        if let Some(pagination) = &mut pagination {
-            if let Some(limit) = &mut pagination.limit {
-                debug_assert!(num_fetched_records <= *limit);
-                if num_fetched_records >= *limit {
-                    break;
-                }
-                // Fetch remaining records according to pagination with
-                // one or more subsequent queries.
-                pagination.offset = Some(pagination.offset.unwrap_or(0) + num_fetched_records);
-                *limit -= num_fetched_records;
-            } else {
-                break;
-            }
-        } else {
-            break;
-        }
-    };
-    Ok(())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KindFilter<'a> {
+    IsNone,
+    Equal(Cow<'a, str>),
+    NotEqual(Cow<'a, str>),
 }
 
 #[derive(Debug, Display, Error)]
@@ -187,10 +142,4 @@ impl<T> OptionalRepoResult<T> for Result<T, RepoError> {
             |val| Ok(Some(val)),
         )
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StringCount {
-    pub value: Option<String>,
-    pub total_count: usize,
 }

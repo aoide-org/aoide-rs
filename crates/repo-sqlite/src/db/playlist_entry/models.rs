@@ -20,9 +20,6 @@ use super::schema::*;
 
 #[derive(Debug, Queryable)]
 pub struct QueryableRecord {
-    pub playlist_id: RowId,
-    pub ordering: i64,
-    pub track_id: Option<RowId>,
     pub track_uid: Option<String>,
     pub added_ms: TimestampMillis,
     pub title: Option<String>,
@@ -30,12 +27,9 @@ pub struct QueryableRecord {
     pub item_data: Option<String>,
 }
 
-impl From<QueryableRecord> for (PlaylistId, i64, Option<TrackId>, Entry) {
+impl From<QueryableRecord> for Entry {
     fn from(from: QueryableRecord) -> Self {
         let QueryableRecord {
-            playlist_id,
-            ordering,
-            track_id,
             track_uid,
             added_ms,
             title,
@@ -50,23 +44,17 @@ impl From<QueryableRecord> for (PlaylistId, i64, Option<TrackId>, Entry) {
         } else {
             Item::Separator(SeparatorItem { kind: item_data })
         };
-        let entry = Entry {
+        Self {
             added_ts: timestamp_millis(added_ms),
             title,
             notes,
             item,
-        };
-        (
-            playlist_id.into(),
-            ordering,
-            track_id.map(Into::into),
-            entry,
-        )
+        }
     }
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = playlist_entry)]
+#[diesel(table_name = playlist_entry, treat_none_as_default_value = false)]
 pub struct InsertableRecord<'a> {
     pub row_created_ms: TimestampMillis,
     pub row_updated_ms: TimestampMillis,
@@ -84,7 +72,7 @@ impl<'a> InsertableRecord<'a> {
         playlist_id: PlaylistId,
         track_id: Option<TrackId>,
         ordering: i64,
-        created_at: &'a UtcDateTimeMs,
+        created_at: UtcDateTimeMs,
         created_entry: &'a Entry,
     ) -> Self {
         let row_created_updated_ms = created_at.unix_timestamp_millis();

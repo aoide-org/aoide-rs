@@ -20,7 +20,7 @@ use aoide_core::{
 };
 use aoide_core_api::{
     SortDirection,
-    filter::{FilterModifier, NumericPredicate, ScalarPredicate, StringFilter},
+    filter::{FilterModifier, NumericPredicate, ScalarPredicate, StringCompare, StringFilter},
     tag::search::{FacetsFilter, Filter as TagFilter},
     track::search::{
         ActorPhraseFilter, ConditionFilter, DateTimeField, DateTimeFieldFilter,
@@ -43,9 +43,9 @@ use crate::{
         view_track_search::schema::*,
     },
     util::{
-        LIKE_ESCAPE_CHARACTER, LIKE_WILDCARD_CHARACTER, StringCmpOp, decompose_string_predicate,
-        entity::encode_entity_uid, escape_like_matches, sql_column_substr_prefix_eq,
-        sql_column_substr_prefix_ne,
+        LIKE_ESCAPE_CHARACTER, LIKE_WILDCARD_CHARACTER, decompose_string_predicate,
+        entity::encode_entity_uid, escape_like_matches, filter_string_column,
+        sql_column_substr_prefix_eq,
     },
 };
 
@@ -65,195 +65,45 @@ fn dummy_false_expression() -> TrackSearchExpressionBoxed<'static> {
     Box::new(view_track_search::row_id.is_null()) // always false
 }
 
-#[expect(clippy::too_many_lines)] // TODO
-pub(crate) fn apply_sort_order(
+pub(crate) fn apply_sort_order<ST>(
     sort_order: SortOrder,
-    query: view_track_search::BoxedQuery<'_, DbBackend>,
-) -> view_track_search::BoxedQuery<'_, DbBackend> {
-    let direction = sort_order.direction;
+    query: view_track_search::BoxedQuery<'_, DbBackend, ST>,
+) -> view_track_search::BoxedQuery<'_, DbBackend, ST> {
+    macro_rules! order_by {
+        ($column:ident) => {
+            match sort_order.direction {
+                SortDirection::Ascending => query.then_order_by(view_track_search::$column.asc()),
+                SortDirection::Descending => query.then_order_by(view_track_search::$column.desc()),
+            }
+        };
+    }
     match sort_order.field {
-        SortField::AlbumArtist => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::sort_album_artist.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::sort_album_artist.desc())
-            }
-        },
-        SortField::AlbumTitle => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::sort_album_title.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::sort_album_title.desc())
-            }
-        },
-        SortField::AudioBitrateBps => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_bitrate_bps.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_bitrate_bps.desc())
-            }
-        },
-        SortField::AudioChannelCount => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_channel_count.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_channel_count.desc())
-            }
-        },
-        SortField::AudioChannelMask => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_channel_mask.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_channel_mask.desc())
-            }
-        },
-        SortField::AudioDurationMs => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_duration_ms.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_duration_ms.desc())
-            }
-        },
-        SortField::AudioLoudnessLufs => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_loudness_lufs.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_loudness_lufs.desc())
-            }
-        },
-        SortField::AudioSampleRateHz => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::audio_samplerate_hz.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::audio_samplerate_hz.desc())
-            }
-        },
-        SortField::CollectedAt => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::collected_ms.asc()),
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::collected_ms.desc())
-            }
-        },
-        SortField::ContentPath => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::content_link_path.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::content_link_path.desc())
-            }
-        },
-        SortField::ContentType => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::content_type.asc()),
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::content_type.desc())
-            }
-        },
-        SortField::Copyright => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::copyright.asc()),
-            SortDirection::Descending => query.then_order_by(view_track_search::copyright.desc()),
-        },
-        SortField::CreatedAt => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::row_created_ms.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::row_created_ms.desc())
-            }
-        },
-        SortField::DiscNumber => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::disc_number.asc()),
-            SortDirection::Descending => query.then_order_by(view_track_search::disc_number.desc()),
-        },
-        SortField::DiscTotal => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::disc_total.asc()),
-            SortDirection::Descending => query.then_order_by(view_track_search::disc_total.desc()),
-        },
-        SortField::MusicTempoBpm => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::music_tempo_bpm.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::music_tempo_bpm.desc())
-            }
-        },
-        SortField::MusicKeyCode => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::music_key_code.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::music_key_code.desc())
-            }
-        },
-        SortField::Publisher => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::publisher.asc()),
-            SortDirection::Descending => query.then_order_by(view_track_search::publisher.desc()),
-        },
-        SortField::RecordedAtDate => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::recorded_at_yyyymmdd.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::recorded_at_yyyymmdd.desc())
-            }
-        },
-        SortField::ReleasedAtDate => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::released_at_yyyymmdd.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::released_at_yyyymmdd.desc())
-            }
-        },
-        SortField::ReleasedOrigAtDate => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::released_orig_at_yyyymmdd.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::released_orig_at_yyyymmdd.desc())
-            }
-        },
-        SortField::TrackArtist => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::sort_track_artist.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::sort_track_artist.desc())
-            }
-        },
-        SortField::TrackNumber => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::track_number.asc()),
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::track_number.desc())
-            }
-        },
-        SortField::TrackTitle => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::sort_track_title.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::sort_track_title.desc())
-            }
-        },
-        SortField::TrackTotal => match direction {
-            SortDirection::Ascending => query.then_order_by(view_track_search::track_total.asc()),
-            SortDirection::Descending => query.then_order_by(view_track_search::track_total.desc()),
-        },
-        SortField::UpdatedAt => match direction {
-            SortDirection::Ascending => {
-                query.then_order_by(view_track_search::row_updated_ms.asc())
-            }
-            SortDirection::Descending => {
-                query.then_order_by(view_track_search::row_updated_ms.desc())
-            }
-        },
+        SortField::AlbumArtist => order_by!(sort_album_artist),
+        SortField::AlbumTitle => order_by!(sort_album_title),
+        SortField::AudioBitrateBps => order_by!(audio_bitrate_bps),
+        SortField::AudioChannelCount => order_by!(audio_channel_count),
+        SortField::AudioChannelMask => order_by!(audio_channel_mask),
+        SortField::AudioDurationMs => order_by!(audio_duration_ms),
+        SortField::AudioLoudnessLufs => order_by!(audio_loudness_lufs),
+        SortField::AudioSampleRateHz => order_by!(audio_samplerate_hz),
+        SortField::CollectedAt => order_by!(collected_ms),
+        SortField::ContentPath => order_by!(content_link_path),
+        SortField::ContentType => order_by!(content_type),
+        SortField::Copyright => order_by!(copyright),
+        SortField::CreatedAt => order_by!(row_created_ms),
+        SortField::DiscNumber => order_by!(disc_number),
+        SortField::DiscTotal => order_by!(disc_total),
+        SortField::MusicTempoBpm => order_by!(music_tempo_bpm),
+        SortField::MusicKeyCode => order_by!(music_key_code),
+        SortField::Publisher => order_by!(publisher),
+        SortField::RecordedAtDate => order_by!(recorded_at_yyyymmdd),
+        SortField::ReleasedAtDate => order_by!(released_at_yyyymmdd),
+        SortField::ReleasedOrigAtDate => order_by!(released_orig_at_yyyymmdd),
+        SortField::TrackArtist => order_by!(sort_track_artist),
+        SortField::TrackNumber => order_by!(track_number),
+        SortField::TrackTitle => order_by!(sort_track_title),
+        SortField::TrackTotal => order_by!(track_total),
+        SortField::UpdatedAt => order_by!(row_updated_ms),
     }
 }
 
@@ -354,6 +204,18 @@ fn build_phrase_field_filter_expression(
         };
     }
     or_expression
+}
+
+/// Builds a boxed filter expression from a subselect of track ids.
+macro_rules! track_id_filter_expression {
+    ($subselect:expr, $modifier:expr) => {
+        match $modifier {
+            None => Box::new(view_track_search::row_id.eq_any($subselect)),
+            Some(FilterModifier::Complement) => {
+                Box::new(view_track_search::row_id.ne_all($subselect))
+            }
+        }
+    };
 }
 
 /// Builds a boxed filter expression from a [`ScalarPredicate`].
@@ -540,17 +402,24 @@ fn build_condition_filter_expression(
     }
 }
 
-#[expect(clippy::too_many_lines)] // TODO
+/// Separates the key of unfaceted tags from the keys of actual facets.
+fn partition_facet_keys(keys: &[FacetKey]) -> (bool, Vec<&str>) {
+    let unfaceted_key = FacetKey::unfaceted();
+    let faceted = keys
+        .iter()
+        .filter(|key| **key != unfaceted_key)
+        .map(FacetKey::as_str)
+        .collect::<Vec<_>>();
+    (faceted.len() < keys.len(), faceted)
+}
+
 fn select_track_ids_matching_tag_filter(
     filter: &TagFilter,
-) -> (
-    track_tag::BoxedQuery<'_, DbBackend, sql_types::BigInt>,
-    Option<FilterModifier>,
-) {
+) -> track_tag::BoxedQuery<'_, DbBackend, sql_types::BigInt> {
     let mut select = track_tag::table.select(track_tag::track_id).into_boxed();
 
     let TagFilter {
-        modifier,
+        modifier: _,
         facets,
         label,
         score,
@@ -571,22 +440,15 @@ fn select_track_ids_matching_tag_filter(
                     select = select.filter(track_tag::facet.is_null());
                 } else {
                     // Tags with any of the given facets.
-                    let mut count_non_default = 0;
-                    let any_of_non_default =
-                        any_of.iter().filter(|&key| *key != FacetKey::unfaceted());
-                    select =
-                        select.filter(track_tag::facet.eq_any(any_of_non_default.map(|key| {
-                            count_non_default += 1;
-                            key.as_str()
-                        })));
-                    debug_assert!(count_non_default <= any_of.len());
-                    if count_non_default < any_of.len() {
+                    let (unfaceted, faceted) = partition_facet_keys(any_of);
+                    select = select.filter(track_tag::facet.eq_any(faceted));
+                    if unfaceted {
                         // Include unfaceted tags without a facet.
                         select = select.or_filter(track_tag::facet.is_null());
                     } else {
                         // Explicitly exclude unfaceted tags without a facet.
                         // This additional condition is required because the nullable column!
-                        select = select.filter(diesel::dsl::not(track_tag::facet.is_null()));
+                        select = select.filter(track_tag::facet.is_not_null());
                     }
                 }
             }
@@ -595,16 +457,9 @@ fn select_track_ids_matching_tag_filter(
                     select = select.filter(track_tag::facet.is_not_null());
                 } else {
                     // Tags with none of the given facets.
-                    let mut count_non_default = 0;
-                    let none_of_non_default =
-                        none_of.iter().filter(|&key| *key != FacetKey::unfaceted());
-                    select =
-                        select.filter(track_tag::facet.ne_all(none_of_non_default.map(|key| {
-                            count_non_default += 1;
-                            key.as_str()
-                        })));
-                    debug_assert!(count_non_default <= none_of.len());
-                    if count_non_default < none_of.len() {
+                    let (unfaceted, faceted) = partition_facet_keys(none_of);
+                    select = select.filter(track_tag::facet.ne_all(faceted));
+                    if unfaceted {
                         // Explicitly exclude unfaceted tags without a facet.
                         // This additional condition is required because the nullable column!
                         select = select.filter(track_tag::facet.is_not_null());
@@ -621,39 +476,15 @@ fn select_track_ids_matching_tag_filter(
     if let Some(label) = label
         && let Some((val, cmp, dir)) = decompose_string_predicate(label)
     {
-        let string_cmp_op = StringCmpOp::new(cmp, val);
-        match string_cmp_op {
-            StringCmpOp::Equal(eq) => {
-                if dir {
-                    select = select.filter(track_tag::label.eq(eq));
-                    // Exclude tags without a label.
-                    select = select.filter(diesel::dsl::not(track_tag::label.is_null()));
-                } else {
-                    select = select.filter(track_tag::label.ne(eq));
-                    // Include tags without a label.
-                    select = select.or_filter(track_tag::label.is_null());
-                }
-            }
-            StringCmpOp::Prefix(prefix) => {
-                let sql_prefix_filter = if dir {
-                    sql_column_substr_prefix_eq("track_tag.label", &prefix)
-                } else {
-                    sql_column_substr_prefix_ne("track_tag.label", &prefix)
-                };
-                select = select.filter(sql_prefix_filter);
-            }
-            StringCmpOp::Like { escaped } => {
-                if dir {
-                    select =
-                        select.filter(track_tag::label.like(escaped).escape(LIKE_ESCAPE_CHARACTER));
-                } else {
-                    select = select.filter(
-                        track_tag::label
-                            .not_like(escaped)
-                            .escape(LIKE_ESCAPE_CHARACTER),
-                    );
-                }
-            }
+        select = filter_string_column!(select, track_tag::label, val, cmp, dir);
+        if cmp == StringCompare::Equals {
+            select = if dir {
+                // Exclude tags without a label.
+                select.filter(track_tag::label.is_not_null())
+            } else {
+                // Include tags without a label.
+                select.or_filter(track_tag::label.is_null())
+            };
         }
     }
 
@@ -681,112 +512,66 @@ fn select_track_ids_matching_tag_filter(
         };
     }
 
-    (select, *modifier)
+    select
 }
 
 fn build_tag_filter_expression(filter: &TagFilter) -> TrackSearchExpressionBoxed<'_> {
-    let (subselect, filter_modifier) = select_track_ids_matching_tag_filter(filter);
-    match filter_modifier {
-        None => Box::new(view_track_search::row_id.eq_any(subselect)),
-        Some(FilterModifier::Complement) => Box::new(view_track_search::row_id.ne_all(subselect)),
-    }
+    track_id_filter_expression!(
+        select_track_ids_matching_tag_filter(filter),
+        filter.modifier
+    )
 }
 
 fn build_cue_label_filter_expression<'a>(
     filter: &StringFilter<'_>,
 ) -> TrackSearchExpressionBoxed<'a> {
-    let (subselect, filter_modifier) = select_track_ids_matching_cue_filter(filter);
-    match filter_modifier {
-        None => Box::new(view_track_search::row_id.eq_any(subselect)),
-        Some(FilterModifier::Complement) => Box::new(view_track_search::row_id.ne_all(subselect)),
-    }
+    track_id_filter_expression!(
+        select_track_ids_matching_cue_filter(filter),
+        filter.modifier
+    )
 }
 
 fn select_track_ids_matching_cue_filter<'db>(
     filter: &StringFilter<'_>,
-) -> (
-    track_cue::BoxedQuery<'db, DbBackend, sql_types::BigInt>,
-    Option<FilterModifier>,
-) {
+) -> track_cue::BoxedQuery<'db, DbBackend, sql_types::BigInt> {
     let mut select = track_cue::table.select(track_cue::track_id).into_boxed();
 
     // Filter cue labels
     if let Some(label) = &filter.value
         && let Some((val, cmp, dir)) = decompose_string_predicate(label)
     {
-        let string_cmp_op = StringCmpOp::new(cmp, val);
-        select = match string_cmp_op {
-            StringCmpOp::Equal(eq) => {
-                if dir {
-                    select.filter(track_cue::label.eq(eq))
-                } else {
-                    select.filter(track_cue::label.ne(eq))
-                }
-            }
-            StringCmpOp::Prefix(prefix) => {
-                let sql_prefix_filter = if dir {
-                    sql_column_substr_prefix_eq("track_cue.label", &prefix)
-                } else {
-                    sql_column_substr_prefix_ne("track_cue.label", &prefix)
-                };
-                select.filter(sql_prefix_filter)
-            }
-            StringCmpOp::Like { escaped } => {
-                if dir {
-                    select.filter(track_cue::label.like(escaped).escape(LIKE_ESCAPE_CHARACTER))
-                } else {
-                    select.filter(
-                        track_cue::label
-                            .not_like(escaped)
-                            .escape(LIKE_ESCAPE_CHARACTER),
-                    )
-                }
-            }
-        };
+        select = filter_string_column!(select, track_cue::label, val, cmp, dir);
     }
 
-    (select, filter.modifier)
+    select
 }
 
 fn build_any_playlist_uid_filter_expression(
     any_playlist_uid: &[PlaylistUid],
 ) -> TrackSearchExpressionBoxed<'_> {
-    let subselect = select_track_ids_matching_any_playlist_uid_filter(any_playlist_uid);
-    Box::new(view_track_search::row_id.eq_any(subselect))
-}
-
-fn select_track_ids_matching_any_playlist_uid_filter<'db>(
-    any_playlist_uid: impl IntoIterator<Item = &'db PlaylistUid>,
-) -> view_track_search::BoxedQuery<'db, DbBackend, sql_types::BigInt> {
     let subselect = playlist::table
         .inner_join(playlist_entry::table)
-        .select(playlist_entry::track_id)
+        .select(playlist_entry::track_id.assume_not_null())
         .filter(
             playlist::entity_uid.eq_any(
                 any_playlist_uid
-                    .into_iter()
+                    .iter()
                     .map(|entity_uid| encode_entity_uid(entity_uid).to_string()),
             ),
         )
         .filter(playlist_entry::track_id.is_not_null());
-    view_track_search::table
-        .select(view_track_search::row_id)
-        .filter(view_track_search::row_id.nullable().eq_any(subselect))
-        .into_boxed()
+    Box::new(view_track_search::row_id.eq_any(subselect))
 }
 
 fn select_track_ids_matching_actor_filter(
     filter: &ActorPhraseFilter,
-) -> (
-    track_actor::BoxedQuery<'_, DbBackend, sql_types::BigInt>,
-    Option<FilterModifier>,
-) {
+) -> track_actor::BoxedQuery<'_, DbBackend, sql_types::BigInt> {
     let mut select = track_actor::table
         .select(track_actor::track_id)
         .into_boxed();
 
     let ActorPhraseFilter {
-        modifier,
+        modifier: _,
         scope,
         roles,
         kinds,
@@ -832,29 +617,25 @@ fn select_track_ids_matching_actor_filter(
         );
     }
 
-    (select, *modifier)
+    select
 }
 
 fn build_actor_filter_expression(filter: &ActorPhraseFilter) -> TrackSearchExpressionBoxed<'_> {
-    let (subselect, filter_modifier) = select_track_ids_matching_actor_filter(filter);
-    match filter_modifier {
-        None => Box::new(view_track_search::row_id.eq_any(subselect)),
-        Some(FilterModifier::Complement) => Box::new(view_track_search::row_id.ne_all(subselect)),
-    }
+    track_id_filter_expression!(
+        select_track_ids_matching_actor_filter(filter),
+        filter.modifier
+    )
 }
 
 fn select_track_ids_matching_title_filter(
     filter: &TitlePhraseFilter,
-) -> (
-    track_title::BoxedQuery<'_, DbBackend, sql_types::BigInt>,
-    Option<FilterModifier>,
-) {
+) -> track_title::BoxedQuery<'_, DbBackend, sql_types::BigInt> {
     let mut select = track_title::table
         .select(track_title::track_id)
         .into_boxed();
 
     let TitlePhraseFilter {
-        modifier,
+        modifier: _,
         scope,
         kinds,
         name_terms,
@@ -887,15 +668,14 @@ fn select_track_ids_matching_title_filter(
         );
     }
 
-    (select, *modifier)
+    select
 }
 
 fn build_title_filter_expression(filter: &TitlePhraseFilter) -> TrackSearchExpressionBoxed<'_> {
-    let (subselect, filter_modifier) = select_track_ids_matching_title_filter(filter);
-    match filter_modifier {
-        None => Box::new(view_track_search::row_id.eq_any(subselect)),
-        Some(FilterModifier::Complement) => Box::new(view_track_search::row_id.ne_all(subselect)),
-    }
+    track_id_filter_expression!(
+        select_track_ids_matching_title_filter(filter),
+        filter.modifier
+    )
 }
 
 pub(crate) fn build_filter_expression(filter: &TrackFilter) -> TrackSearchExpressionBoxed<'_> {

@@ -3,7 +3,26 @@
 
 use aoide_core::{
     EncodedEntityUid, EntityHeader, EntityRevision, EntityRevisionValue, EntityUid, EntityUidTyped,
+    util::clock::{TimestampMillis, UtcDateTimeMs},
 };
+use aoide_repo::RecordHeader;
+
+use crate::RowId;
+
+pub(crate) fn decode_record_header<Id>(
+    row_id: RowId,
+    row_created_ms: TimestampMillis,
+    row_updated_ms: TimestampMillis,
+) -> RecordHeader<Id>
+where
+    Id: From<RowId>,
+{
+    RecordHeader {
+        id: row_id.into(),
+        created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
+        updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
+    }
+}
 
 pub(crate) fn decode_entity_uid(uid: &str) -> EntityUid {
     uid.parse().expect("valid entity UID")

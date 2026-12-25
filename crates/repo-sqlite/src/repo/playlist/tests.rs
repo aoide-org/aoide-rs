@@ -103,7 +103,7 @@ impl Fixture {
         db: &mut crate::Connection<'_>,
         scope: PlaylistScope,
         track_count: usize,
-    ) -> RepoResult<EntityWithEntries> {
+    ) -> RepoResult<aoide_core::playlist::EntityWithEntries> {
         let playlist = Playlist {
             title: "Playlist".into(),
             notes: None,
@@ -188,7 +188,7 @@ fn load_tracks_summary_and_count_entries() -> anyhow::Result<()> {
     let last_track_id = db.resolve_track_id(last_track_uid)?;
 
     assert_eq!(track_count, db.count_playlist_entries(playlist_id)?);
-    let tracks_summary = db.load_playlist_tracks_summary(playlist_id)?;
+    let tracks_summary = db.load_playlist_entries_summary(playlist_id)?.tracks;
     assert_eq!(track_count, tracks_summary.total_count);
     assert_eq!(track_count, tracks_summary.distinct_count);
     assert_eq!(
@@ -208,7 +208,7 @@ fn load_tracks_summary_and_count_entries() -> anyhow::Result<()> {
     db.prepend_playlist_entries(playlist_id, std::slice::from_ref(&first_separator))?;
 
     assert_eq!(track_count + 2, db.count_playlist_entries(playlist_id)?);
-    let tracks_summary = db.load_playlist_tracks_summary(playlist_id)?;
+    let tracks_summary = db.load_playlist_entries_summary(playlist_id)?.tracks;
     assert_eq!(track_count + 1, tracks_summary.total_count);
     assert_eq!(track_count, tracks_summary.distinct_count);
     assert_eq!(

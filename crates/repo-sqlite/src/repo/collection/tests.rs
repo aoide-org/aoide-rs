@@ -3,8 +3,17 @@
 
 use test_log::test;
 
-use aoide_core::{Collection, CollectionEntity, CollectionHeader, util::clock::UtcDateTimeMs};
-use aoide_repo::{RepoError, RepoResult, collection::EntityRepo};
+use aoide_core::{
+    Collection, CollectionEntity, CollectionHeader,
+    collection::MediaSourceConfig,
+    media::content::{ContentPathConfig, VirtualFilePathConfig},
+    util::{clock::UtcDateTimeMs, url::BaseUrl},
+};
+use aoide_core_api::collection::LoadScope;
+use aoide_repo::{
+    RepoError, RepoResult,
+    collection::{EntityRepo, EntityWithSummaryCollector, MediaSourceRootUrlFilter},
+};
 
 use crate::{DbConnection, repo::tests::vfs_media_source_config, tests::*};
 
@@ -133,5 +142,66 @@ fn purge_collection() -> TestResult<()> {
     let id = db.resolve_collection_id(uid)?;
     db.purge_collection_entity(id)?;
     println!("Removed entity: {uid}");
+    Ok(())
+}
+
+#[test]
+fn load_collections_by_media_source_root_url_prefix_of() -> TestResult<()> {
+    let mut fixture = Fixture::new()?;
+    let mut db = crate::Connection::new(&mut fixture.db);
+
+    // Including an unusual root URL that must be escaped in SQL.
+    for (title, root_url) in [
+        ("a", "file:///a/"),
+        ("ab", "file:///a/b/"),
+        ("c", "file:///c/"),
+        ("quote", "file:///it's/"),
+    ] {
+        create_collection(
+            &mut db,
+            Collection {
+                title: title.into(),
+                notes: None,
+                kind: None,
+                color: None,
+                media_source_config: MediaSourceConfig {
+                    content_path: ContentPathConfig::VirtualFilePath(VirtualFilePathConfig {
+                        root_url: BaseUrl::parse_strict(root_url)?,
+                        excluded_paths: Vec::new(),
+                    }),
+                },
+            },
+        )?;
+    }
+    // Without a root URL
+    create_collection(
+        &mut db,
+        Collection {
+            title: "none".into(),
+            notes: None,
+            kind: None,
+            color: None,
+            media_source_config: MediaSourceConfig {
+                content_path: ContentPathConfig::Uri,
+            },
+        },
+    )?;
+
+    let mut load_titles = |url: &str| -> TestResult<Vec<String>> {
+        let filter = MediaSourceRootUrlFilter::PrefixOf(BaseUrl::parse_strict(url)?);
+        let mut collector = EntityWithSummaryCollector::default();
+        db.load_collection_entities(None, Some(&filter), LoadScope::Entity, None, &mut collector)?;
+        let mut titles = collector
+            .finish()
+            .into_iter()
+            .map(|collected| collected.entity.raw.body.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        Ok(titles)
+    };
+    assert_eq!(vec!["a", "ab"], load_titles("file:///a/b/c/")?);
+    assert_eq!(vec!["a"], load_titles("file:///a/")?);
+    assert_eq!(vec!["quote"], load_titles("file:///it's/x/")?);
+    assert_eq!(Vec::<String>::new(), load_titles("file:///")?);
     Ok(())
 }

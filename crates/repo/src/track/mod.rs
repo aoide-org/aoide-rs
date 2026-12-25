@@ -86,14 +86,17 @@ pub trait EntityRepo {
         created_entity: &TrackEntity,
     ) -> RepoResult<RecordId>;
 
+    /// Update a track and its children.
+    ///
+    /// `old_track` must be the current state of the track. Children that
+    /// are unmodified compared to `old_track` are not updated.
     fn update_track_entity(
         &mut self,
         id: RecordId,
         media_source_id: MediaSourceId,
+        old_track: &Track,
         updated_entity: &TrackEntity,
     ) -> RepoResult<()>;
-
-    fn purge_track_entity(&mut self, id: RecordId) -> RepoResult<()>;
 }
 
 pub trait CollectionRepo {
@@ -107,7 +110,12 @@ pub trait CollectionRepo {
         &mut self,
         collection_id: CollectionId,
         content_path: &ContentPath<'_>,
-    ) -> RepoResult<(MediaSourceId, RecordHeader, EntityHeader)>;
+    ) -> RepoResult<(MediaSourceId, RecordHeader, EntityHeader)> {
+        self.resolve_track_record_trail_by_media_source_content_path(collection_id, content_path)
+            .map(|(entity_header, record_header, record_trail)| {
+                (record_trail.media_source_id, record_header, entity_header)
+            })
+    }
 
     /// Resolve the synchronization state of a track without loading it.
     fn resolve_track_record_trail_by_media_source_content_path(
@@ -152,8 +160,6 @@ pub trait CollectionRepo {
         order: &[SortOrder],
         collector: &mut dyn ReservableRecordCollector<Header = RecordHeader, Record = TrackEntity>,
     ) -> RepoResult<usize>;
-
-    fn count_tracks(&mut self, collection_id: CollectionId) -> RepoResult<u64>;
 
     /// Load the headers of tracks ordered by descending update time.
     ///

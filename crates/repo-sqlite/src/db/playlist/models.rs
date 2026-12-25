@@ -3,12 +3,9 @@
 
 use diesel::prelude::*;
 use jiff::tz::TimeZone;
-use semval::prelude::*;
 
 use aoide_core::{
-    EntityRevision, Playlist, PlaylistEntity, PlaylistHeader,
-    playlist::Flags,
-    util::{clock::*, color::*},
+    EntityRevision, Playlist, PlaylistEntity, PlaylistHeader, playlist::Flags, util::clock::*,
 };
 use aoide_repo::{CollectionId, playlist::RecordHeader};
 
@@ -16,7 +13,10 @@ use crate::{
     RowId,
     util::{
         clock::parse_iana_tz,
-        entity::{decode_entity_header, encode_entity_revision, encode_entity_uid},
+        color::{decode_color, encode_color},
+        entity::{
+            decode_entity_header, decode_record_header, encode_entity_revision, encode_entity_uid,
+        },
     },
 };
 
@@ -57,25 +57,14 @@ impl From<QueryableRecord> for (RecordHeader, Option<CollectionId>, PlaylistEnti
             flags,
             iana_tz,
         } = from;
-        let header = RecordHeader {
-            id: row_id.into(),
-            created_at: UtcDateTimeMs::from_unix_timestamp_millis(row_created_ms),
-            updated_at: UtcDateTimeMs::from_unix_timestamp_millis(row_updated_ms),
-        };
+        let header = decode_record_header(row_id, row_created_ms, row_updated_ms);
         let collection_id = collection_id.map(Into::into);
         let entity_hdr = decode_entity_header(&entity_uid, entity_rev);
         let entity_body = Playlist {
             title,
             kind,
             notes,
-            color: if let Some(color_rgb) = color_rgb {
-                debug_assert!(color_idx.is_none());
-                let rgb_color = RgbColor::new(color_rgb as RgbColorCode);
-                debug_assert!(rgb_color.is_valid());
-                Some(Color::Rgb(rgb_color))
-            } else {
-                color_idx.map(|idx| Color::Index(idx as ColorIndex))
-            },
+            color: decode_color(color_rgb, color_idx),
             time_zone: iana_tz.as_deref().and_then(parse_iana_tz),
             flags: Flags::from_bits_truncate(flags as u8),
         };
@@ -88,20 +77,13 @@ impl From<QueryableRecord> for (RecordHeader, Option<CollectionId>, PlaylistEnti
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = playlist)]
+#[diesel(table_name = playlist, treat_none_as_default_value = false)]
 pub struct InsertableRecord<'a> {
     pub row_created_ms: TimestampMillis,
-    pub row_updated_ms: TimestampMillis,
     pub entity_uid: String,
-    pub entity_rev: i64,
     pub collection_id: Option<RowId>,
-    pub title: &'a str,
-    pub kind: Option<&'a str>,
-    pub notes: Option<&'a str>,
-    pub color_rgb: Option<i32>,
-    pub color_idx: Option<i16>,
-    pub iana_tz: Option<&'a str>,
-    pub flags: i16,
+    #[diesel(embed)]
+    pub updatable: UpdatableRecord<'a>,
 }
 
 impl<'a> InsertableRecord<'a> {
@@ -110,38 +92,12 @@ impl<'a> InsertableRecord<'a> {
         created_at: UtcDateTimeMs,
         entity: &'a PlaylistEntity,
     ) -> Self {
-        let row_created_updated_ms = created_at.unix_timestamp_millis();
-        let (hdr, body) = entity.into();
-        let PlaylistHeader { uid, rev } = hdr;
-        let Playlist {
-            title,
-            kind,
-            notes,
-            color,
-            time_zone,
-            flags,
-        } = body;
+        let PlaylistHeader { uid, rev } = &entity.hdr;
         Self {
-            row_created_ms: row_created_updated_ms,
-            row_updated_ms: row_created_updated_ms,
+            row_created_ms: created_at.unix_timestamp_millis(),
             entity_uid: encode_entity_uid(uid).to_string(),
-            entity_rev: encode_entity_revision(*rev),
             collection_id: collection_id.map(Into::into),
-            title,
-            kind: kind.as_deref(),
-            notes: notes.as_deref(),
-            color_rgb: if let Some(Color::Rgb(color)) = color {
-                Some(color.code().cast_signed())
-            } else {
-                None
-            },
-            color_idx: if let Some(Color::Index(index)) = color {
-                Some(*index)
-            } else {
-                None
-            },
-            flags: i16::from(flags.bits()),
-            iana_tz: time_zone.as_ref().and_then(TimeZone::iana_name),
+            updatable: UpdatableRecord::bind(created_at, *rev, &entity.body),
         }
     }
 }
@@ -163,8 +119,8 @@ impl TouchableRecord {
     }
 }
 
-#[derive(Debug, AsChangeset)]
-#[diesel(table_name = playlist, treat_none_as_null = true)]
+#[derive(Debug, Insertable, AsChangeset)]
+#[diesel(table_name = playlist, treat_none_as_null = true, treat_none_as_default_value = false)]
 pub struct UpdatableRecord<'a> {
     pub row_updated_ms: TimestampMillis,
     pub entity_rev: i64,
@@ -180,10 +136,9 @@ pub struct UpdatableRecord<'a> {
 impl<'a> UpdatableRecord<'a> {
     pub fn bind(
         updated_at: UtcDateTimeMs,
-        next_rev: EntityRevision,
+        entity_rev: EntityRevision,
         playlist: &'a Playlist,
     ) -> Self {
-        let entity_rev = encode_entity_revision(next_rev);
         let Playlist {
             title,
             kind,
@@ -192,22 +147,15 @@ impl<'a> UpdatableRecord<'a> {
             time_zone,
             flags,
         } = playlist;
+        let (color_rgb, color_idx) = encode_color(*color);
         Self {
             row_updated_ms: updated_at.unix_timestamp_millis(),
-            entity_rev,
+            entity_rev: encode_entity_revision(entity_rev),
             title,
             kind: kind.as_deref(),
             notes: notes.as_deref(),
-            color_rgb: if let Some(Color::Rgb(color)) = color {
-                Some(color.code().cast_signed())
-            } else {
-                None
-            },
-            color_idx: if let Some(Color::Index(index)) = color {
-                Some(*index)
-            } else {
-                None
-            },
+            color_rgb,
+            color_idx,
             flags: i16::from(flags.bits()),
             iana_tz: time_zone.as_ref().and_then(TimeZone::iana_name),
         }

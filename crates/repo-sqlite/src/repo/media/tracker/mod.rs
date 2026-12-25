@@ -25,6 +25,11 @@ use crate::{
     util::{apply_pagination, sql_column_substr_prefix_eq},
 };
 
+/// Maximum number of tracked sources that are inserted with a single statement.
+///
+/// Limits the number of bound SQL parameters.
+const INSERT_SOURCES_CHUNK_SIZE: usize = 500;
+
 impl Repo for Connection<'_> {
     fn media_tracker_update_directories_status(
         &mut self,
@@ -179,12 +184,18 @@ impl Repo for Connection<'_> {
             .execute(self.as_mut())
             .map_err(repo_error)?;
         let mut added = 0;
-        for media_source_id in media_source_ids {
+        for media_source_ids in media_source_ids.chunks(INSERT_SOURCES_CHUNK_SIZE) {
+            let insertables = media_source_ids
+                .iter()
+                .map(|media_source_id| {
+                    (
+                        media_tracker_source::directory_id.eq(directory_id),
+                        media_tracker_source::source_id.eq(RowId::from(*media_source_id)),
+                    )
+                })
+                .collect::<Vec<_>>();
             added += diesel::insert_into(media_tracker_source::table)
-                .values((
-                    media_tracker_source::directory_id.eq(directory_id),
-                    media_tracker_source::source_id.eq(RowId::from(*media_source_id)),
-                ))
+                .values(insertables)
                 .execute(self.as_mut())
                 .map_err(repo_error)?;
         }
