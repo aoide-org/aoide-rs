@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use egui::{
     Align, Button, CentralPanel, Grid, Key, KeyboardShortcut, Label, Layout, MenuBar, Modifiers,
-    Panel, RichText, ScrollArea, TextEdit, Ui, scroll_area::ScrollSource,
+    Panel, RichText, ScrollArea, TextEdit, TextStyle, Ui, scroll_area::ScrollSource,
 };
 
 use aoide::{
@@ -567,12 +567,7 @@ fn render_central_panel(
         ModelMode::MusicDirList {
             content_paths_with_count,
         } => {
-            task_scroll_area().show(ui, |ui| {
-                for (content_path, count) in content_paths_with_count {
-                    // Display absolute paths. Otherwise the root folder would become an empty string.
-                    ui.label(format!("/{content_path} ({count})"));
-                }
-            });
+            render_music_dir_list(ui, content_paths_with_count);
         }
     }
 }
@@ -802,6 +797,24 @@ pub(super) fn render_music_dir_sync(
             ui.label(format!("/{}", track.raw.body.content_link.path));
         }
     }
+}
+
+/// Only the visible rows are rendered, because the list could be long.
+fn render_music_dir_list(ui: &mut Ui, content_paths_with_count: &[(ContentPath<'static>, usize)]) {
+    let row_height = ui.text_style_height(&TextStyle::Body);
+    task_scroll_area().show_rows(
+        ui,
+        row_height,
+        content_paths_with_count.len(),
+        |ui, row_range| {
+            for (content_path, count) in &content_paths_with_count[row_range] {
+                // Display absolute paths. Otherwise the root folder would become an empty string.
+                let text = format!("/{content_path} ({count})");
+                // All rows must have the same height, i.e. long paths must not be wrapped.
+                ui.add(Label::new(text).extend());
+            }
+        },
+    );
 }
 
 /// The output of tasks could be both long and wide.
@@ -1092,7 +1105,41 @@ pub(super) fn track_list_item_label(track: &TrackListItem) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_counts;
+    use egui::{Context, Pos2, RawInput, Rect, Shape, Vec2};
+
+    use super::{format_counts, render_music_dir_list};
+
+    #[test]
+    fn music_dir_list_renders_only_visible_rows_without_wrapping() {
+        const SCREEN_SIZE: Vec2 = Vec2::new(200.0, 300.0);
+        let content_paths_with_count = (0..10_000)
+            .map(|i| (format!("{i}/{}", "long path ".repeat(20)).into(), i))
+            .collect::<Vec<_>>();
+        let ctx = Context::default();
+        let mut rows = Vec::new();
+        // The layout of the scroll area settles after the first frame.
+        for _ in 0..2 {
+            let raw_input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN_SIZE)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw_input, |ui| {
+                render_music_dir_list(ui, &content_paths_with_count);
+            });
+            output.textures_delta.clear();
+            rows = output
+                .shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    Shape::Text(text) => Some(text.galley),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(rows[0].text().starts_with("/0/"));
+        assert!((10..50).contains(&rows.len()), "{}", rows.len());
+        assert!(rows.iter().all(|galley| galley.rows.len() == 1));
+    }
 
     #[test]
     fn format_counts_skips_zeros() {
