@@ -8,10 +8,7 @@ use diesel::{
     sql_types,
 };
 
-use aoide_core_api::{
-    Pagination,
-    filter::{StringCompare, StringPredicate},
-};
+use aoide_core_api::{Pagination, filter::StringPredicate};
 use aoide_repo::{RepoError, RepoResult};
 
 pub(crate) mod clock;
@@ -25,7 +22,12 @@ fn pagination_to_limit_offset(pagination: &Pagination) -> (Option<i64>, Option<i
     // SQLite: OFFSET can only be used in conjunction with LIMIT
     // according to the syntax diagram for the SELECT statement:
     // <https://www.sqlite.org/lang_select.html>
-    let limit = Some(pagination.mandatory_limit().try_into().unwrap_or(i64::MAX));
+    let limit = Some(
+        pagination
+            .limit
+            .and_then(|limit| limit.try_into().ok())
+            .unwrap_or(i64::MAX),
+    );
     let offset = pagination
         .offset
         .map(|offset| offset.try_into().unwrap_or(i64::MAX));
@@ -62,6 +64,17 @@ where
         .ok()
         .and_then(from_repr)
         .ok_or_else(|| RepoError::Other(anyhow!("invalid {what} value: {value}")))
+}
+
+/// Comparison of a decomposed [`StringPredicate`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StringCompare {
+    StartsWith, // head (case-insensitive)
+    EndsWith,   // tail (case-insensitive)
+    Contains,   // part (case-insensitive)
+    Matches,    // all (case-insensitive)
+    Prefix,     // head (case-sensitive)
+    Equals,     // all (case-sensitive)
 }
 
 pub(crate) enum StringCmpOp {

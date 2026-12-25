@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 pub mod collection;
-pub use self::collection::Summary as CollectionSummary;
 
 pub mod filter;
 
@@ -29,13 +28,5 @@ impl Pagination {
     #[must_use]
     pub const fn is_paginated(&self) -> bool {
         self.offset.is_some() || self.limit.is_some()
-    }
-
-    /// Mandatory limit
-    ///
-    /// Returns the limit if specified or the maximum value otherwise.
-    #[must_use]
-    pub fn mandatory_limit(&self) -> PaginationLimit {
-        self.limit.unwrap_or(PaginationLimit::MAX)
     }
 }

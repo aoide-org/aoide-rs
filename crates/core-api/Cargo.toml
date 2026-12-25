@@ -18,7 +18,6 @@ workspace = true
 
 [dependencies]
 strum = { workspace = true, features = ["derive"] }
-url.workspace = true
 
 # Workspace dependencies
 aoide-core.workspace = true

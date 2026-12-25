@@ -280,7 +280,6 @@ version = "0.8.0"
 dependencies = [
  "aoide-core",
  "strum",
- "url",
 ]
 
 [[package]]

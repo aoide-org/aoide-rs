@@ -16,6 +16,14 @@ pub enum ResolveUrlFromContentPath {
     OverrideRootUrl { root_url: BaseUrl },
 }
 
+impl From<Option<BaseUrl>> for ResolveUrlFromContentPath {
+    fn from(override_root_url: Option<BaseUrl>) -> Self {
+        override_root_url.map_or(Self::CanonicalRootUrl, |root_url| Self::OverrideRootUrl {
+            root_url,
+        })
+    }
+}
+
 impl ResolveUrlFromContentPath {
     #[must_use]
     pub const fn override_root_url(&self) -> Option<&BaseUrl> {

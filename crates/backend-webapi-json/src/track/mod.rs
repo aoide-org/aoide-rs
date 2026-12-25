@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use aoide_core::{tag::FacetId, track::EntityUid};
+use aoide_core::{tag::FacetId, track::EntityUid, util::url::BaseUrl};
+use aoide_core_api::media::source::ResolveUrlFromContentPath;
+use aoide_core_api_json::track::search::QueryParams;
 use aoide_core_json::track::Entity;
 use aoide_media_file::fmt::encode_gig_tags;
 use aoide_repo::{RecordCollector, ReservableRecordCollector, track::RecordHeader};
@@ -32,6 +34,46 @@ const DEFAULT_PAGINATION: Pagination = Pagination {
 #[serde(rename_all = "camelCase")]
 pub struct TrackQueryParams {
     pub encode_gigtags: Option<FacetId>,
+}
+
+#[derive(Debug)]
+struct DecodedQueryParams {
+    resolve_url_from_content_path: Option<ResolveUrlFromContentPath>,
+    encode_gigtags: Option<FacetId>,
+    pagination: Pagination,
+}
+
+/// Decode the query parameters shared by multiple use cases.
+///
+/// Applies the default pagination if none is requested.
+fn decode_query_params(query_params: QueryParams) -> Result<DecodedQueryParams> {
+    let QueryParams {
+        resolve_url_from_content_path,
+        override_root_url,
+        encode_gigtags,
+        limit,
+        offset,
+    } = query_params;
+    let override_root_url = override_root_url
+        .map(BaseUrl::try_autocomplete_from)
+        .transpose()
+        .map_err(Into::into)
+        .map_err(Error::BadRequest)?;
+    // Passing a base URL override implies resolving paths
+    let resolve_url_from_content_path = (resolve_url_from_content_path.unwrap_or(false)
+        || override_root_url.is_some())
+    .then(|| override_root_url.into());
+    let pagination = Pagination { limit, offset };
+    let pagination = if pagination.is_paginated() {
+        pagination
+    } else {
+        DEFAULT_PAGINATION
+    };
+    Ok(DecodedQueryParams {
+        resolve_url_from_content_path,
+        encode_gigtags,
+        pagination,
+    })
 }
 
 fn new_request_id() -> Uuid {

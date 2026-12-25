@@ -10,16 +10,6 @@ pub enum FilterModifier {
     Complement,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum StringCompare {
-    StartsWith, // head (case-insensitive)
-    EndsWith,   // tail (case-insensitive)
-    Contains,   // part (case-insensitive)
-    Matches,    // all (case-insensitive)
-    Prefix,     // head (case-sensitive)
-    Equals,     // all (case-sensitive)
-}
-
 /// Predicates for matching strings
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StringPredicate<'s> {

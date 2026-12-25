@@ -8,14 +8,15 @@ use static_assertions::const_assert_eq;
 
 use aoide_core::{
     Track, TrackEntity, audio::DurationMs, media::content::ContentMetadata,
-    track::actor::Role as ActorRole,
+    track::actor::Role as ActorRole, util::clock::DateOrDateTime,
 };
 use aoide_core_api::{
     Pagination, PaginationLimit, SortDirection,
-    filter::NumericPredicate,
+    filter::{DateTimePredicate, NumericPredicate},
     track::search::{
-        ActorPhraseFilter, ConditionFilter, Filter, NumericField, NumericFieldFilter,
-        PhraseFieldFilter, Scope, SortField, SortOrder, StringField, TitlePhraseFilter,
+        ActorPhraseFilter, ConditionFilter, DateTimeField, DateTimeFieldFilter, Filter,
+        NumericField, NumericFieldFilter, PhraseFieldFilter, Scope, SortField, SortOrder,
+        StringField, TitlePhraseFilter,
     },
 };
 use aoide_repo::{CollectionId, RepoResult, TrackId, track::CollectionRepo as TrackCollectionRepo};
@@ -86,6 +87,49 @@ fn title_filter(scope: Scope, title: Option<&str>) -> Option<Filter> {
     }))
 }
 
+fn date_or_date_time_filter(
+    date_field: NumericField,
+    date_time_field: DateTimeField,
+    value: Option<DateOrDateTime>,
+) -> Filter {
+    let date_time = match value {
+        Some(DateOrDateTime::Date(date)) => {
+            return Filter::Numeric(NumericFieldFilter {
+                field: date_field,
+                predicate: NumericPredicate::Equal(Some(date.value().into())),
+            });
+        }
+        Some(DateOrDateTime::DateTime(date_time)) => Some(date_time),
+        None => None,
+    };
+    Filter::DateTime(DateTimeFieldFilter {
+        field: date_time_field,
+        predicate: DateTimePredicate::Equal(date_time),
+    })
+}
+
+fn audio_duration_filter(duration: Option<DurationMs>, tolerance: DurationMs) -> Filter {
+    debug_assert!(duration.as_ref().is_none_or(DurationMs::is_valid));
+    debug_assert!(tolerance.is_valid());
+    let numeric_filter = |predicate| {
+        Filter::Numeric(NumericFieldFilter {
+            field: NumericField::AudioDurationMs,
+            predicate,
+        })
+    };
+    let duration = duration.map(DurationMs::value);
+    let tolerance = tolerance.value();
+    match duration {
+        Some(duration) if tolerance > 0.0 => Filter::All(vec![
+            numeric_filter(NumericPredicate::GreaterOrEqual(
+                (duration - tolerance).max(0.0),
+            )),
+            numeric_filter(NumericPredicate::LessOrEqual(duration + tolerance)),
+        ]),
+        _ => numeric_filter(NumericPredicate::Equal(duration)),
+    }
+}
+
 pub fn find_duplicates<Repo>(
     repo: &mut Repo,
     collection_id: CollectionId,
@@ -115,13 +159,25 @@ where
         all_filters.extend(title_filter(Scope::Album, track.album_title()));
     }
     if search_flags.contains(SearchFlags::RECORDED_AT) {
-        all_filters.push(Filter::recorded_at_equals(track.recorded_at));
+        all_filters.push(date_or_date_time_filter(
+            NumericField::RecordedAtDate,
+            DateTimeField::RecordedAt,
+            track.recorded_at,
+        ));
     }
     if search_flags.contains(SearchFlags::RELEASED_AT) {
-        all_filters.push(Filter::released_at_equals(track.released_at));
+        all_filters.push(date_or_date_time_filter(
+            NumericField::ReleasedAtDate,
+            DateTimeField::ReleasedAt,
+            track.released_at,
+        ));
     }
     if search_flags.contains(SearchFlags::RELEASED_ORIG_AT) {
-        all_filters.push(Filter::released_orig_at_equals(track.released_orig_at));
+        all_filters.push(date_or_date_time_filter(
+            NumericField::ReleasedOrigAtDate,
+            DateTimeField::ReleasedOrigAt,
+            track.released_orig_at,
+        ));
     }
     if search_flags.contains(SearchFlags::SOURCE_TRACKED) {
         all_filters.push(Filter::Condition(ConditionFilter::SourceTracked));
@@ -130,14 +186,10 @@ where
     let audio_duration_ms = match track.media_source.content.metadata {
         ContentMetadata::Audio(content) => content.duration,
     };
-    all_filters.push(if let Some(audio_duration_ms) = audio_duration_ms {
-        Filter::audio_duration_around(audio_duration_ms, *audio_duration_tolerance)
-    } else {
-        Filter::Numeric(NumericFieldFilter {
-            field: NumericField::AudioDurationMs,
-            predicate: NumericPredicate::Equal(None),
-        })
-    });
+    all_filters.push(audio_duration_filter(
+        audio_duration_ms,
+        *audio_duration_tolerance,
+    ));
     // Only sources with equal content/file type
     all_filters.push(Filter::Phrase(PhraseFieldFilter {
         fields: vec![StringField::ContentType],

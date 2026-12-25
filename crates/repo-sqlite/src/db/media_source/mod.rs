@@ -8,12 +8,12 @@ use diesel::{prelude::*, sql_types::BigInt};
 use strum::FromRepr;
 
 use aoide_core::media::{artwork::ApicType, content::ContentPathKind};
-use aoide_core_api::filter::{StringCompare, StringPredicate};
+use aoide_core_api::filter::StringPredicate;
 use aoide_repo::{CollectionId, RepoResult};
 
 use crate::{
     DbBackend, RowId,
-    util::{decode_repr, decompose_string_predicate, filter_string_column},
+    util::{StringCompare, decode_repr, decompose_string_predicate, filter_string_column},
 };
 
 use self::schema::*;

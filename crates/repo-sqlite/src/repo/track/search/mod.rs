@@ -20,7 +20,7 @@ use aoide_core::{
 };
 use aoide_core_api::{
     SortDirection,
-    filter::{FilterModifier, NumericPredicate, ScalarPredicate, StringCompare, StringFilter},
+    filter::{FilterModifier, NumericPredicate, ScalarPredicate, StringFilter},
     tag::search::{FacetsFilter, Filter as TagFilter},
     track::search::{
         ActorPhraseFilter, ConditionFilter, DateTimeField, DateTimeFieldFilter,
@@ -43,7 +43,7 @@ use crate::{
         view_track_search::schema::*,
     },
     util::{
-        LIKE_ESCAPE_CHARACTER, LIKE_WILDCARD_CHARACTER, decompose_string_predicate,
+        LIKE_ESCAPE_CHARACTER, LIKE_WILDCARD_CHARACTER, StringCompare, decompose_string_predicate,
         entity::encode_entity_uid, escape_like_matches, filter_string_column,
         sql_column_starts_with,
     },

@@ -3,10 +3,7 @@
 
 use aoide_core::tag::FacetKey;
 
-use crate::{
-    SortDirection,
-    filter::{FilterModifier, NumericPredicate, StringPredicate},
-};
+use crate::filter::{FilterModifier, NumericPredicate, StringPredicate};
 
 /// Filter by facets.
 ///
@@ -29,18 +26,4 @@ pub struct Filter {
     pub label: Option<StringPredicate<'static>>,
 
     pub score: Option<NumericPredicate>,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SortField {
-    FacetId,
-    Label,
-    Score,
-    Count,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct SortOrder {
-    pub field: SortField,
-    pub direction: SortDirection,
 }

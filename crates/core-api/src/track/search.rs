@@ -3,21 +3,17 @@
 
 use aoide_core::{
     PlaylistUid, TrackUid,
-    audio::DurationMs,
     track::{
         actor::{Kind as ActorKind, Role as ActorRole},
         title::Kind as TitleKind,
     },
-    util::clock::{DateOrDateTime, OffsetDateTimeMs},
+    util::clock::OffsetDateTimeMs,
 };
 use strum::FromRepr;
 
 use crate::{
     SortDirection,
-    filter::{
-        DateTimePredicate, FilterModifier, NumericPredicate, NumericValue, ScalarFieldFilter,
-        StringFilter,
-    },
+    filter::{FilterModifier, NumericValue, ScalarFieldFilter, StringFilter},
     media::source::ResolveUrlFromContentPath,
     tag,
 };
@@ -174,83 +170,6 @@ pub enum Filter {
     All(Vec<Filter>),
     Any(Vec<Filter>),
     Not(Box<Filter>),
-}
-
-impl Filter {
-    fn date_or_date_time_equals(
-        date_field: NumericField,
-        date_time_field: DateTimeField,
-        value: Option<DateOrDateTime>,
-    ) -> Self {
-        let date_time = match value {
-            Some(DateOrDateTime::Date(date)) => {
-                return Self::Numeric(NumericFieldFilter {
-                    field: date_field,
-                    predicate: NumericPredicate::Equal(Some(date.value().into())),
-                });
-            }
-            Some(DateOrDateTime::DateTime(date_time)) => Some(date_time),
-            None => None,
-        };
-        Self::DateTime(DateTimeFieldFilter {
-            field: date_time_field,
-            predicate: DateTimePredicate::Equal(date_time),
-        })
-    }
-
-    #[must_use]
-    pub fn recorded_at_equals(recorded_at: Option<DateOrDateTime>) -> Self {
-        Self::date_or_date_time_equals(
-            NumericField::RecordedAtDate,
-            DateTimeField::RecordedAt,
-            recorded_at,
-        )
-    }
-
-    #[must_use]
-    pub fn released_at_equals(released_at: Option<DateOrDateTime>) -> Self {
-        Self::date_or_date_time_equals(
-            NumericField::ReleasedAtDate,
-            DateTimeField::ReleasedAt,
-            released_at,
-        )
-    }
-
-    #[must_use]
-    pub fn released_orig_at_equals(released_orig_at: Option<DateOrDateTime>) -> Self {
-        Self::date_or_date_time_equals(
-            NumericField::ReleasedOrigAtDate,
-            DateTimeField::ReleasedOrigAt,
-            released_orig_at,
-        )
-    }
-
-    #[must_use]
-    pub fn audio_duration_around(duration: DurationMs, epsilon: DurationMs) -> Self {
-        debug_assert!(duration.is_valid());
-        debug_assert!(epsilon.is_valid());
-        let duration_value = duration.value();
-        let epsilon_value = epsilon.value();
-        if epsilon_value > 0.0 {
-            Self::All(vec![
-                Self::Numeric(NumericFieldFilter {
-                    field: NumericField::AudioDurationMs,
-                    predicate: NumericPredicate::GreaterOrEqual(
-                        (duration_value - epsilon_value).max(0.0),
-                    ),
-                }),
-                Self::Numeric(NumericFieldFilter {
-                    field: NumericField::AudioDurationMs,
-                    predicate: NumericPredicate::LessOrEqual(duration_value + epsilon_value),
-                }),
-            ])
-        } else {
-            Self::Numeric(NumericFieldFilter {
-                field: NumericField::AudioDurationMs,
-                predicate: NumericPredicate::Equal(Some(duration_value)),
-            })
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

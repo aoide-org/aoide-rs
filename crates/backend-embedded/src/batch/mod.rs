@@ -11,12 +11,7 @@ pub mod reindex_tracks;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Completion {
-    #[default]
-    Finished,
-    Aborted,
-}
+pub use aoide_core_api::media::tracker::Completion;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {

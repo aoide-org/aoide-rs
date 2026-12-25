@@ -13,7 +13,7 @@ use directories::ProjectDirs;
 use log::LevelFilter;
 use url::Url;
 
-use aoide::{api::media::source::ResolveUrlFromContentPath, util::url::BaseUrl};
+use aoide::util::url::BaseUrl;
 
 pub mod app;
 use self::app::App;
@@ -259,20 +259,15 @@ fn read_search_params(
         .into_iter()
         .map(Into::into)
         .collect::<Vec<_>>();
-    let resolve_url_from_content_path = override_root_url.map_or(
-        ResolveUrlFromContentPath::CanonicalRootUrl,
-        |override_root_url| {
-            BaseUrl::try_from(override_root_url.clone()).map_or_else(
-                |err| {
-                    log::warn!("Cannot override root URL with \"{override_root_url}\": {err:#}");
-                    ResolveUrlFromContentPath::CanonicalRootUrl
-                },
-                |root_url| ResolveUrlFromContentPath::OverrideRootUrl { root_url },
-            )
-        },
-    );
+    let override_root_url = override_root_url.and_then(|override_root_url| {
+        BaseUrl::try_from(override_root_url.clone())
+            .inspect_err(|err| {
+                log::warn!("Cannot override root URL with \"{override_root_url}\": {err:#}");
+            })
+            .ok()
+    });
     Ok(aoide::api::track::search::Params {
-        resolve_url_from_content_path: Some(resolve_url_from_content_path),
+        resolve_url_from_content_path: Some(override_root_url.into()),
         filter: search_filter,
         order: search_order,
     })

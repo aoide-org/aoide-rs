@@ -22,6 +22,8 @@ use aoide_storage_sqlite::connection::pool::gatekeeper::Gatekeeper;
 
 use crate::prelude::*;
 
+pub use super::Completion;
+
 /// Media source without a corresponding file.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum UntrackedMediaSources {
@@ -60,13 +62,6 @@ pub struct Params {
     pub orphaned_media_sources: OrphanedMediaSources,
     pub untracked_files: UntrackedFiles,
     pub unsynchronized_tracks: UnsynchronizedTracks,
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub enum Completion {
-    #[default]
-    Finished,
-    Aborted,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -196,12 +191,7 @@ where
             Arc::clone(&abort_flag),
         )
         .await?;
-        if matches!(
-            step_outcome.completion,
-            aoide_core_api::media::tracker::Completion::Aborted
-        ) {
-            outcome.completion = Completion::Aborted;
-        }
+        outcome.completion = step_outcome.completion;
         step_outcome
     });
     if matches!(outcome.completion, Completion::Aborted) {
@@ -255,12 +245,7 @@ where
             Arc::clone(&abort_flag),
         )
         .await?;
-        if matches!(
-            step_outcome.completion,
-            aoide_core_api::media::tracker::Completion::Aborted
-        ) {
-            outcome.completion = Completion::Aborted;
-        }
+        outcome.completion = step_outcome.completion;
         step_outcome
     });
     if matches!(outcome.completion, Completion::Aborted) {
@@ -341,12 +326,7 @@ where
                     Arc::clone(&abort_flag),
                 )
                 .await?;
-                if matches!(
-                    step_outcome.completion,
-                    aoide_core_api::media::tracker::Completion::Aborted
-                ) {
-                    outcome.completion = Completion::Aborted;
-                }
+                outcome.completion = step_outcome.completion;
                 step_outcome
             });
         }
