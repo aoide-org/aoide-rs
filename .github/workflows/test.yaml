@@ -52,6 +52,7 @@ jobs:
     env:
       # The file collection app depends on ALSA for audio playback (rodio -> cpal -> alsa-sys).
       # The system library is only available for the GNU target and not for musl targets.
+      # Must be expanded unquoted by the shell (word splitting). This requires `shell: bash` on Windows.
       WORKSPACE_ARGS: --workspace ${{ contains(matrix.target, '-linux-musl') && '--exclude aoide-file-collection-app' || '' }}
 
     steps:
@@ -180,18 +181,21 @@ jobs:
           --manifest-path file-collection-app/Cargo.toml
 
       - name: Build tests with all features enabled
+        shell: bash
         run: >-
-          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
+          cargo test --locked ${WORKSPACE_ARGS} --all-features
           --no-run
 
       - name: Run tests with all features enabled
         if: matrix.target != 'aarch64-pc-windows-msvc'
+        shell: bash
         run: >-
-          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
+          cargo test --locked ${WORKSPACE_ARGS} --all-features
           -- --nocapture --quiet
 
       - name: Run doctests with all features enabled (only on default target)
         if: matrix.target != 'aarch64-pc-windows-msvc'
+        shell: bash
         run: >-
-          cargo test --locked ${{ env.WORKSPACE_ARGS }} --all-features
+          cargo test --locked ${WORKSPACE_ARGS} --all-features
           --doc
