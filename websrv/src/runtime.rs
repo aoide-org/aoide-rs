@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, convert::Infallible, net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -24,7 +24,10 @@ use aoide_storage_sqlite::connection::pool::gatekeeper::Gatekeeper as DatabaseCo
 use aoide_usecases_sqlite as uc;
 use aoide_websrv_axum_sqlite::{handle_method_not_allowed, handle_not_found};
 
-use super::{config::Config, routing};
+use super::{
+    config::Config,
+    routing::{self, api::AbortFlag},
+};
 use crate::{config::DatabaseConfig, openapi as doc};
 
 static INDEX_HTML: &str = include_str!("../res/index.html");
@@ -97,9 +100,12 @@ async fn shutdown(
 }
 
 /// All routes of the service, documented by the OpenAPI document.
-fn openapi_router(gatekeeper: Arc<DatabaseConnectionGatekeeper>) -> OpenApiRouter<ServiceState> {
+fn openapi_router(
+    gatekeeper: Arc<DatabaseConnectionGatekeeper>,
+    abort_flag: AbortFlag,
+) -> OpenApiRouter<ServiceState> {
     OpenApiRouter::with_openapi(doc::ApiDoc::openapi())
-        .nest("/api", routing::api::create_router(gatekeeper))
+        .nest("/api", routing::api::create_router(gatekeeper, abort_flag))
         .routes(routes!(index_html))
         .routes(routes!(about))
         .routes(routes!(shutdown))
@@ -109,11 +115,15 @@ fn openapi_router(gatekeeper: Arc<DatabaseConnectionGatekeeper>) -> OpenApiRoute
 pub(crate) fn collect_openapi(
     gatekeeper: Arc<DatabaseConnectionGatekeeper>,
 ) -> utoipa::openapi::OpenApi {
-    openapi_router(gatekeeper).into_openapi()
+    openapi_router(gatekeeper, Default::default()).into_openapi()
 }
 
-fn create_router(gatekeeper: Arc<DatabaseConnectionGatekeeper>, state: ServiceState) -> Router {
-    let (router, openapi) = openapi_router(gatekeeper).split_for_parts();
+fn create_router(
+    gatekeeper: Arc<DatabaseConnectionGatekeeper>,
+    abort_flag: AbortFlag,
+    state: ServiceState,
+) -> Router {
+    let (router, openapi) = openapi_router(gatekeeper, abort_flag).split_for_parts();
     let swagger_ui = SwaggerUi::new(SWAGGER_UI_PATH)
         .external_url_unchecked(OPENAPI_JSON_PATH, doc::finish_document(openapi));
     router
@@ -138,6 +148,7 @@ pub(crate) enum State {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Command {
+    /// Abort all long-running tasks and shut down gracefully.
     Terminate,
 }
 
@@ -185,9 +196,14 @@ pub(crate) async fn run(
     let (server_shutdown_tx, mut server_shutdown_rx) = mpsc::unbounded_channel::<()>();
     let state = ServiceState {
         about_json: Arc::new(about_json),
-        shutdown_tx: server_shutdown_tx,
+        shutdown_tx: server_shutdown_tx.clone(),
     };
-    let router = create_router(Arc::clone(&shared_connection_pool), state);
+    let abort_flag = AbortFlag::default();
+    let router = create_router(
+        Arc::clone(&shared_connection_pool),
+        abort_flag.clone(),
+        state,
+    );
 
     log::info!("Initializing server");
 
@@ -200,17 +216,24 @@ pub(crate) async fn run(
     log::info!("Listening on {socket_addr}");
     current_state_tx.write(Some(State::Listening { socket_addr }));
 
-    let shutdown_signal = async move {
-        tokio::select! {
-            Some(()) = server_shutdown_rx.recv() => (),
-            Some(Command::Terminate) = command_rx.recv() => (),
-            else => (),
+    let server = axum::serve(tcp_listener, router).with_graceful_shutdown(async move {
+        server_shutdown_rx.recv().await;
+    });
+    // Commands must still be received while the server is shutting down. Otherwise
+    // it would not be possible to abort a task that delays the shutdown.
+    let handle_commands = async {
+        if let Some(Command::Terminate) = command_rx.recv().await {
+            log::info!("Aborting long-running tasks");
+            abort_flag.terminate();
+            // Fails only if the server has already been shut down
+            server_shutdown_tx.send(()).ok();
         }
+        std::future::pending::<Infallible>().await
     };
-
-    axum::serve(tcp_listener, router)
-        .with_graceful_shutdown(shutdown_signal)
-        .await?;
+    tokio::select! {
+        result = server.into_future() => result?,
+        never = handle_commands => match never {},
+    }
 
     log::info!("Stopping");
     current_state_tx.write(Some(State::Stopping));

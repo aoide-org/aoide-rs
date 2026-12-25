@@ -22,15 +22,32 @@ mod track;
 
 /// Flag for aborting the currently running, long-running task.
 #[derive(Debug, Clone, Default)]
-struct AbortFlag(Arc<AtomicBool>);
+pub(crate) struct AbortFlag {
+    abort: Arc<AtomicBool>,
+    terminating: Arc<AtomicBool>,
+}
 
 impl AbortFlag {
+    /// Reset the flag when starting a new task.
+    ///
+    /// Has no effect after [`Self::terminate()`].
     fn reset(&self) {
-        self.store(false, Ordering::Relaxed);
+        // The sequentially consistent ordering ensures that a concurrent
+        // termination is never missed.
+        self.abort.store(false, Ordering::SeqCst);
+        if self.terminating.load(Ordering::SeqCst) {
+            self.abort.store(true, Ordering::SeqCst);
+        }
     }
 
     fn abort(&self) {
-        self.store(true, Ordering::Relaxed);
+        self.abort.store(true, Ordering::Relaxed);
+    }
+
+    /// Abort both the current task and all subsequent tasks.
+    pub(crate) fn terminate(&self) {
+        self.terminating.store(true, Ordering::SeqCst);
+        self.abort.store(true, Ordering::SeqCst);
     }
 }
 
@@ -38,7 +55,7 @@ impl Deref for AbortFlag {
     type Target = AtomicBool;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.abort
     }
 }
 
@@ -49,12 +66,15 @@ struct ApiState {
     media_tracker_progress: media_tracker::SharedProgress,
 }
 
-pub(crate) fn create_router<S>(gatekeeper: Arc<Gatekeeper>) -> OpenApiRouter<S> {
+pub(crate) fn create_router<S>(
+    gatekeeper: Arc<Gatekeeper>,
+    abort_flag: AbortFlag,
+) -> OpenApiRouter<S> {
     log::info!("Creating API routes");
 
     let state = ApiState {
         gatekeeper,
-        abort_flag: Default::default(),
+        abort_flag,
         media_tracker_progress: Default::default(),
     };
 
@@ -70,3 +90,6 @@ pub(crate) fn create_router<S>(gatekeeper: Arc<Gatekeeper>) -> OpenApiRouter<S> 
         .nest("/storage", storage::router())
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests;
