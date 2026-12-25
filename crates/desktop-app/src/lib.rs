@@ -4,7 +4,10 @@
 use std::ops::{Add, AddAssign};
 
 use discro::{ModifiedStatus, Publisher};
-use tokio::task::JoinHandle;
+use tokio::{
+    runtime::Handle,
+    task::{AbortHandle, JoinHandle},
+};
 
 pub use aoide_backend_embedded::Environment;
 
@@ -40,6 +43,26 @@ impl<T> JoinedTask<T> {
             }
         }
     }
+}
+
+/// Spawn a worker task together with a supervisor task that awaits it.
+///
+/// Invokes `on_joined` after the worker task has finished for any reason,
+/// i.e. also if it has been aborted or panicked.
+pub(crate) fn spawn_supervised_task<T>(
+    rt: &Handle,
+    worker: impl Future<Output = T> + Send + 'static,
+    on_joined: impl FnOnce(JoinedTask<T>) + Send + 'static,
+) -> AbortHandle
+where
+    T: Send + 'static,
+{
+    let worker_task = rt.spawn(worker);
+    let abort_worker_task = worker_task.abort_handle();
+    let _supervisor_task = rt.spawn(async move {
+        on_joined(JoinedTask::join(worker_task).await);
+    });
+    abort_worker_task
 }
 
 impl<T> From<T> for JoinedTask<T> {
@@ -96,13 +119,6 @@ impl ModifiedStatus for ActionEffect {
     }
 }
 
-pub(crate) fn modify_shared_state_action_effect<State>(
-    shared_state: &Publisher<State>,
-    modify_state: impl FnOnce(&mut State) -> ActionEffect,
-) -> ActionEffect {
-    shared_state.modify(modify_state)
-}
-
 struct ActionEffectResult<Result>(ActionEffect, Result);
 
 impl<Result> ModifiedStatus for ActionEffectResult<Result> {
@@ -120,17 +136,4 @@ pub(crate) fn modify_shared_state_action_effect_result<State, Result>(
         ActionEffectResult(effect, result)
     });
     (effect, result)
-}
-
-pub(crate) fn modify_shared_state_result<State, Result>(
-    shared_state: &Publisher<State>,
-    modify_state: impl FnOnce(&mut State) -> Result,
-    action_effect: impl FnOnce(&Result) -> ActionEffect,
-) -> Result {
-    let ActionEffectResult(_effect, result) = shared_state.modify(|state| {
-        let result = modify_state(state);
-        let effect = action_effect(&result);
-        ActionEffectResult(effect, result)
-    });
-    result
 }

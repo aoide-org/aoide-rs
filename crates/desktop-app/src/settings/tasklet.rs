@@ -68,11 +68,7 @@ where
 {
     // Read the initial value immediately before spawning the async task
     let mut subscriber = this.subscribe();
-    let mut value = subscriber
-        .read_ack()
-        .music_dir()
-        .cloned()
-        .map(DirPath::into_owned);
+    let mut value = subscriber.read_ack().music_dir.clone();
     async move {
         log::debug!("Starting on_music_dir_changed");
         // Enforce initial update
@@ -98,12 +94,12 @@ where
             log::debug!("Resuming on_music_dir_changed");
 
             let settings = subscriber.read_ack();
-            let new_value = settings.music_dir();
-            if value.as_ref() == new_value {
+            let new_value = &settings.music_dir;
+            if value == *new_value {
                 continue;
             }
             // Only clone the new value if it differs from the current value.
-            value = new_value.cloned().map(DirPath::into_owned);
+            value.clone_from(new_value);
             value_changed = true;
         }
     }

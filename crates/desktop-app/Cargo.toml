@@ -24,7 +24,6 @@ log.workspace = true
 ron.workspace = true
 serde = { workspace = true, features = ["derive"] }
 tokio.workspace = true
-thiserror.workspace = true
 unnest = "0.3.1"
 url = { workspace = true, features = ["serde"] }
 

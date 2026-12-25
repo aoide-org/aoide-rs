@@ -13,7 +13,7 @@ use url::Url;
 use aoide_backend_embedded::storage::DatabaseConfig;
 use aoide_core::util::fs::DirPath;
 
-use crate::{ActionEffect, modify_shared_state_action_effect};
+use crate::ActionEffect;
 
 pub const FILE_NAME: &str = "aoide_desktop_settings";
 
@@ -60,7 +60,7 @@ impl State {
             })
             .unwrap_or_default();
         if settings.database_url.is_none() {
-            let database_file_path = default_database_file_path(default_data_dir()?);
+            let database_file_path = default_database_file_path(&default_data_dir()?);
             log::info!(
                 "Using default SQLite database: {database_file_path}",
                 database_file_path = database_file_path.display()
@@ -72,7 +72,7 @@ impl State {
     }
 
     pub fn load(parent_dir: &Path) -> anyhow::Result<State> {
-        let file_path = new_settings_file_path(parent_dir.to_path_buf());
+        let file_path = new_settings_file_path(parent_dir);
         log::info!(
             "Loading settings from file: {file_path}",
             file_path = file_path.display()
@@ -85,16 +85,14 @@ impl State {
     }
 
     pub fn save(&self, parent_dir: &Path) -> anyhow::Result<()> {
-        let file_path = new_settings_file_path(parent_dir.to_path_buf());
+        let file_path = new_settings_file_path(parent_dir);
         log::info!(
             "Saving current settings into file: {file_path}",
             file_path = file_path.display()
         );
         let mut text = String::new();
         ron::ser::to_writer_pretty(&mut text, self, Default::default())?;
-        if let Some(parent_path) = file_path.parent() {
-            fs::create_dir_all(parent_path)?;
-        }
+        fs::create_dir_all(parent_dir)?;
         fs::write(&file_path, &text)?;
         Ok(())
     }
@@ -177,19 +175,15 @@ impl State {
 }
 
 #[must_use]
-fn new_settings_file_path(parent_dir: PathBuf) -> PathBuf {
-    let mut path_buf = parent_dir;
-    path_buf.push(FILE_NAME);
-    path_buf.set_extension(FILE_SUFFIX);
-    path_buf
+fn new_settings_file_path(parent_dir: &Path) -> PathBuf {
+    parent_dir.join(FILE_NAME).with_extension(FILE_SUFFIX)
 }
 
 #[must_use]
-fn default_database_file_path(parent_dir: PathBuf) -> PathBuf {
-    let mut path_buf = parent_dir;
-    path_buf.push(DEFAULT_DATABASE_FILE_NAME);
-    path_buf.set_extension(DEFAULT_DATABASE_FILE_SUFFIX);
-    path_buf
+fn default_database_file_path(parent_dir: &Path) -> PathBuf {
+    parent_dir
+        .join(DEFAULT_DATABASE_FILE_NAME)
+        .with_extension(DEFAULT_DATABASE_FILE_SUFFIX)
 }
 
 pub type SharedStateRef<'a> = discro::Ref<'a, State>;
@@ -197,7 +191,7 @@ pub type SharedStateObserver = discro::Observer<State>;
 pub type SharedStateSubscriber = discro::Subscriber<State>;
 
 /// Shared, mutable state.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SharedState(Publisher<State>);
 
 impl SharedState {
@@ -222,12 +216,6 @@ impl SharedState {
     }
 
     pub fn update_music_dir(&self, music_dir: Option<&DirPath<'_>>) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| state.update_music_dir(music_dir))
-    }
-}
-
-impl Default for SharedState {
-    fn default() -> Self {
-        Self::new(Default::default())
+        self.0.modify(|state| state.update_music_dir(music_dir))
     }
 }

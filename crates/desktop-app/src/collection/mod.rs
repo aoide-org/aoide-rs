@@ -5,14 +5,14 @@ use std::{
     borrow::Cow,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
 };
 
 use anyhow::anyhow;
-use discro::{Observer, Publisher};
+use discro::{ModifiedStatus, Observer, Publisher};
 use tokio::task::AbortHandle;
 use url::Url;
 
@@ -39,21 +39,15 @@ use aoide_media_file::io::import::ImportTrackConfig;
 use aoide_repo::collection::{KindFilter, MediaSourceRootUrlFilter};
 
 use crate::{
-    ActionEffect, Environment, JoinedTask, modify_shared_state_action_effect,
-    modify_shared_state_action_effect_result, modify_shared_state_result,
+    ActionEffect, Environment, JoinedTask, modify_shared_state_action_effect_result,
+    spawn_supervised_task,
 };
 
 pub mod tasklet;
 
 #[must_use]
 pub const fn vfs_root_url(collection: &Collection) -> Option<&BaseUrl> {
-    if let ContentPathConfig::VirtualFilePath(VirtualFilePathConfig { root_url, .. }) =
-        &collection.media_source_config.content_path
-    {
-        Some(root_url)
-    } else {
-        None
-    }
+    collection.media_source_config.content_path.root_url()
 }
 
 #[must_use]
@@ -149,19 +143,16 @@ fn parse_music_dir_path(path: &Path) -> anyhow::Result<(BaseUrl, PathBuf)> {
 }
 
 impl RestoringFromMusicDirectoryContext {
-    #[expect(clippy::missing_panics_doc)]
     #[expect(clippy::too_many_lines)] // TODO
     pub async fn restore(self, env: &Environment) -> anyhow::Result<State> {
-        let Self {
-            kind,
-            music_dir,
-            restore_entity,
-            nested_music_dirs,
-        } = self;
-        let (root_url, music_dir) = parse_music_dir_path(&music_dir)?;
+        let (root_url, music_dir) = parse_music_dir_path(&self.music_dir)?;
+        let context = Self {
+            music_dir: music_dir.into(),
+            ..self
+        };
         // Search for an existing collection with a root directory
         // that contains the music directory.
-        let media_source_root_url_filter = match nested_music_dirs {
+        let media_source_root_url_filter = match context.nested_music_dirs {
             NestedMusicDirectoriesStrategy::Permit => {
                 MediaSourceRootUrlFilter::Equal(root_url.clone())
             }
@@ -169,7 +160,10 @@ impl RestoringFromMusicDirectoryContext {
                 MediaSourceRootUrlFilter::PrefixOf(root_url.clone())
             }
         };
-        let kind_filter = kind.clone().map(|kind| KindFilter::Equal(kind.into()));
+        let kind_filter = context
+            .kind
+            .clone()
+            .map(|kind| KindFilter::Equal(kind.into()));
         let candidates = aoide_backend_embedded::collection::load_all(
             env.db_gatekeeper(),
             kind_filter.clone(),
@@ -182,23 +176,19 @@ impl RestoringFromMusicDirectoryContext {
             "Found {num_candidates} existing collection candidate(s) for selection",
             num_candidates = candidates.len()
         );
-        let mut selected_candidate: Option<EntityWithSummary> = None;
+        let mut selected_candidate: Option<(EntityWithSummary, DirPath<'static>)> = None;
         for candidate in candidates {
-            if let Some(candidate_vfs_music_dir) = vfs_music_dir(&candidate.entity.body)
-                && music_dir.starts_with(&*candidate_vfs_music_dir)
+            if let Some(candidate_music_dir) = vfs_music_dir(&candidate.entity.body)
+                && context.music_dir.starts_with(&*candidate_music_dir)
+                // Prefer the closest/longest match
+                && selected_candidate
+                    .as_ref()
+                    .is_none_or(|(_, selected_music_dir)| {
+                        candidate_music_dir.starts_with(&**selected_music_dir)
+                    })
             {
-                if let Some(selected_candidate) = &mut selected_candidate {
-                    if candidate_vfs_music_dir.starts_with(
-                        &*vfs_music_dir(&selected_candidate.entity.body).expect("some"),
-                    ) {
-                        // Prefer the closest/longest match
-                        *selected_candidate = candidate;
-                        continue;
-                    }
-                } else {
-                    selected_candidate = Some(candidate);
-                    continue;
-                }
+                selected_candidate = Some((candidate, candidate_music_dir));
+                continue;
             }
             log::info!(
                 "Skipping collection {uid} \"{title}\"",
@@ -206,7 +196,7 @@ impl RestoringFromMusicDirectoryContext {
                 title = candidate.entity.body.title,
             );
         }
-        if let Some(entity_with_summary) = selected_candidate {
+        if let Some((entity_with_summary, _)) = selected_candidate {
             log::info!(
                 "Restored collection {uid} \"{title}\"",
                 uid = entity_with_summary.entity.hdr.uid,
@@ -215,7 +205,10 @@ impl RestoringFromMusicDirectoryContext {
             let state = State::loading_from_database_succeeded(entity_with_summary);
             return Ok(state);
         }
-        if !matches!(nested_music_dirs, NestedMusicDirectoriesStrategy::Permit) {
+        if !matches!(
+            context.nested_music_dirs,
+            NestedMusicDirectoriesStrategy::Permit
+        ) {
             // Search for an existing collection with a root directory
             // that is a child of the music directory.
             let candidates = aoide_backend_embedded::collection::load_all(
@@ -226,26 +219,14 @@ impl RestoringFromMusicDirectoryContext {
                 None,
             )
             .await?;
-            let context = RestoringFromMusicDirectoryContext {
-                kind,
-                music_dir: music_dir.into(),
-                restore_entity,
-                nested_music_dirs,
-            };
             let state = RestoringFromMusicDirectoryState::Finished(
                 RestoringFromMusicDirectoryFinishedState::NestedDirectoriesConflict { candidates },
             );
             return Ok(State::RestoringFromMusicDirectory { context, state });
         }
         // No matching entity found.
-        match restore_entity {
+        match context.restore_entity {
             RestoreEntityStrategy::Load => {
-                let context = RestoringFromMusicDirectoryContext {
-                    kind,
-                    music_dir: music_dir.into(),
-                    restore_entity,
-                    nested_music_dirs,
-                };
                 let state = RestoringFromMusicDirectoryState::Finished(
                     RestoringFromMusicDirectoryFinishedState::Failed {
                         error: RestoringFromMusicDirectoryError::EntityNotFound,
@@ -256,14 +237,14 @@ impl RestoringFromMusicDirectoryContext {
             RestoreEntityStrategy::LoadOrCreateNew => {
                 // Create a new collection
                 let new_collection = Collection {
-                    title: music_dir.display().to_string(),
+                    title: context.music_dir.display().to_string(),
                     media_source_config: MediaSourceConfig {
                         content_path: ContentPathConfig::VirtualFilePath(VirtualFilePathConfig {
                             root_url,
                             excluded_paths: Vec::new(),
                         }),
                     },
-                    kind,
+                    kind: context.kind,
                     notes: None,
                     color: None,
                 };
@@ -390,6 +371,12 @@ impl SpawnRestoringFromMusicDirectoryTaskReaction {
             Self::Unchanged => ActionEffect::Unchanged,
             Self::SpawnedAndChanged(_) => ActionEffect::Changed,
         }
+    }
+}
+
+impl ModifiedStatus for SpawnRestoringFromMusicDirectoryTaskReaction {
+    fn is_modified(&self) -> bool {
+        self.effect().is_modified()
     }
 }
 
@@ -527,9 +514,6 @@ impl State {
     /// Restore collection from a music directory.
     ///
     /// The operation is performed by a background task.
-    ///
-    /// If the method returns an error result the state has not been modified
-    /// and is unchanged.
     #[expect(clippy::too_many_arguments)] // TODO
     pub fn spawn_restoring_from_music_directory_task(
         &mut self,
@@ -540,7 +524,7 @@ impl State {
         new_music_dir: DirPath<'_>,
         restore_entity: RestoreEntityStrategy,
         nested_music_dirs: NestedMusicDirectoriesStrategy,
-    ) -> anyhow::Result<SpawnRestoringFromMusicDirectoryTaskReaction> {
+    ) -> SpawnRestoringFromMusicDirectoryTaskReaction {
         match self {
             // Restoring the same music directory must not replace a running synchronization.
             // Its outcome would get lost and it would appear to be pending forever.
@@ -558,7 +542,7 @@ impl State {
                             "Music directory unchanged and not updated: {music_dir}",
                             music_dir = new_music_dir.display()
                         );
-                        return Ok(SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged);
+                        return SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged;
                     }
             }
             Self::RestoringFromMusicDirectory {
@@ -583,7 +567,7 @@ impl State {
                         "Music directory unchanged and not updated: {music_dir}",
                         music_dir = new_music_dir.display()
                     );
-                    return Ok(SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged);
+                    return SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged;
             }
             _ => {
                 // Proceed without any checks.
@@ -597,6 +581,18 @@ impl State {
             nested_music_dirs,
         };
 
+        let task = self.spawn_restoring_from_music_directory_task_unchecked(this, rt, env, context);
+        SpawnRestoringFromMusicDirectoryTaskReaction::SpawnedAndChanged(task)
+    }
+
+    #[must_use]
+    fn spawn_restoring_from_music_directory_task_unchecked(
+        &mut self,
+        this: &SharedState,
+        rt: &tokio::runtime::Handle,
+        env: &Arc<Environment>,
+        context: RestoringFromMusicDirectoryContext,
+    ) -> AbortHandle {
         let pending_since = Instant::now();
         debug_assert_ne!(Some(pending_since), self.pending_since());
         let continuation = RestoringFromMusicDirectoryTaskContinuation {
@@ -604,35 +600,25 @@ impl State {
             pending_since,
         };
 
-        let worker_task = rt.spawn({
+        let worker = {
             let env = Arc::clone(env);
-            let params = LoadStateFromDatabaseParams {
-                context: Some(context.clone()),
-                entity_uid: None,
-            };
-            async move { load_state_from_database(env, params).await }
-        });
-        let abort_worker_task = worker_task.abort_handle();
-        let _supervisor_task = rt.spawn({
-            let this = this.clone();
-            async move {
-                let worker_joined = JoinedTask::join(worker_task).await;
-                let _ = this.continue_after_restoring_from_music_directory_task_joined(
-                    worker_joined,
-                    continuation,
-                );
-            }
+            let context = context.clone();
+            async move { context.restore(&env).await }
+        };
+        let this = this.clone();
+        let task = spawn_supervised_task(rt, worker, move |joined| {
+            let _ = this
+                .continue_after_restoring_from_music_directory_task_joined(joined, continuation);
         });
 
         *self = Self::RestoringFromMusicDirectory {
             context,
             state: RestoringFromMusicDirectoryState::Pending {
                 since: pending_since,
-                task: abort_worker_task.clone(),
+                task: task.clone(),
             },
         };
-
-        Ok(SpawnRestoringFromMusicDirectoryTaskReaction::SpawnedAndChanged(abort_worker_task))
+        task
     }
 
     fn spawn_loading_from_database_task(
@@ -657,42 +643,9 @@ impl State {
                         },
                     ),
             } => {
-                let pending_since = Instant::now();
-                debug_assert_ne!(Some(pending_since), self.pending_since());
-                let continuation = RestoringFromMusicDirectoryTaskContinuation {
-                    context: context.clone(),
-                    pending_since,
-                };
-
-                let worker_task = rt.spawn({
-                    let env = Arc::clone(env);
-                    let params = LoadStateFromDatabaseParams {
-                        entity_uid: None,
-                        context: Some(context.clone()),
-                    };
-                    async move { load_state_from_database(env, params).await }
-                });
-                let abort_worker_task = worker_task.abort_handle();
-                let _supervisor_task = rt.spawn({
-                    let this = this.clone();
-                    async move {
-                        let joined = JoinedTask::join(worker_task).await;
-                        let _ = this.continue_after_restoring_from_music_directory_task_joined(
-                            joined,
-                            continuation,
-                        );
-                    }
-                });
-
-                *self = Self::RestoringFromMusicDirectory {
-                    context,
-                    state: RestoringFromMusicDirectoryState::Pending {
-                        since: pending_since,
-                        task: abort_worker_task.clone(),
-                    },
-                };
-
-                return (ActionEffect::Changed, Some(abort_worker_task));
+                let task = self
+                    .spawn_restoring_from_music_directory_task_unchecked(this, rt, env, context);
+                return (ActionEffect::Changed, Some(task));
             }
             Self::LoadingFromDatabase {
                 state:
@@ -736,37 +689,30 @@ impl State {
     ) -> AbortHandle {
         debug_assert!(matches!(self, Self::Void));
 
-        let params = LoadStateFromDatabaseParams {
-            entity_uid: Some(context.entity_uid.clone()),
-            context: None, // Omit checking the context.
-        };
         let pending_since = Instant::now();
         let continuation = LoadingFromDatabaseTaskContinuation {
             context: context.clone(),
             pending_since,
         };
 
-        let worker_task = rt.spawn({
+        let worker = {
             let env = Arc::clone(env);
-            async move { load_state_from_database(env, params).await }
-        });
-        let abort_worker_task = worker_task.abort_handle();
-        let _supervisor_task = rt.spawn({
-            let this = this.clone();
-            async move {
-                let joined = JoinedTask::join(worker_task).await;
-                let _ = this.continue_after_loading_from_database_task_joined(joined, continuation);
-            }
+            let entity_uid = context.entity_uid.clone();
+            async move { load_state_from_database(&env, entity_uid).await }
+        };
+        let this = this.clone();
+        let task = spawn_supervised_task(rt, worker, move |joined| {
+            let _ = this.continue_after_loading_from_database_task_joined(joined, continuation);
         });
 
         *self = Self::LoadingFromDatabase {
             context,
             state: LoadingFromDatabaseState::Pending {
                 since: pending_since,
-                task: abort_worker_task.clone(),
+                task: task.clone(),
             },
         };
-        abort_worker_task
+        task
     }
 
     fn continue_after_restoring_from_music_directory_task_joined(
@@ -774,41 +720,20 @@ impl State {
         joined: JoinedTask<anyhow::Result<State>>,
         continuation: RestoringFromMusicDirectoryTaskContinuation,
     ) -> ActionEffect {
-        let RestoringFromMusicDirectoryTaskContinuation {
-            context: continuation_context,
-            pending_since: continuation_pending_since,
-        } = continuation;
-
-        let Self::RestoringFromMusicDirectory {
-            context,
-            state:
-                RestoringFromMusicDirectoryState::Pending {
-                    since: pending_since,
-                    task,
-                },
-        } = self
-        else {
-            log::warn!(
-                "State changed while restoring from music directory: current state {self:?}, continuation {continuation:?} - discarding {joined:?}",
-                continuation = RestoringFromMusicDirectoryTaskContinuation {
-                    context: continuation_context,
-                    pending_since: continuation_pending_since,
-                }
-            );
-            return ActionEffect::Unchanged;
-        };
-
-        if *pending_since != continuation_pending_since || *context != continuation_context {
-            log::warn!(
-                "State changed while restoring from music directory: current state {self:?}, continuation {continuation:?} - discarding {joined:?}",
-                continuation = RestoringFromMusicDirectoryTaskContinuation {
-                    context: continuation_context,
-                    pending_since: continuation_pending_since,
-                }
-            );
-            return ActionEffect::Unchanged;
+        match self {
+            Self::RestoringFromMusicDirectory {
+                context,
+                state: RestoringFromMusicDirectoryState::Pending { since, task },
+            } if *since == continuation.pending_since && *context == continuation.context => {
+                debug_assert!(task.is_finished());
+            }
+            _ => {
+                log::warn!(
+                    "State changed while restoring from music directory: current state {self:?}, continuation {continuation:?} - discarding {joined:?}"
+                );
+                return ActionEffect::Unchanged;
+            }
         }
-        debug_assert!(task.is_finished());
 
         match joined {
             JoinedTask::Completed(Ok(next_state)) => {
@@ -825,7 +750,7 @@ impl State {
                 log::warn!("Failed to restore state from music directory: {err}");
                 let error = RestoringFromMusicDirectoryError::Other(err.to_string());
                 *self = Self::RestoringFromMusicDirectory {
-                    context: continuation_context,
+                    context: continuation.context,
                     state: RestoringFromMusicDirectoryState::Finished(
                         RestoringFromMusicDirectoryFinishedState::Failed { error },
                     ),
@@ -840,40 +765,20 @@ impl State {
         joined: JoinedTask<anyhow::Result<State>>,
         continuation: LoadingFromDatabaseTaskContinuation,
     ) -> ActionEffect {
-        let LoadingFromDatabaseTaskContinuation {
-            context: continuation_context,
-            pending_since: continuation_pending_since,
-        } = continuation;
-
-        let Self::LoadingFromDatabase {
-            context,
-            state:
-                LoadingFromDatabaseState::Pending {
-                    since: pending_since,
-                    task,
-                },
-        } = self
-        else {
-            log::warn!(
-                "State changed while loading from database: current {self:?}, continuation {continuation:?} - discarding {joined:?}",
-                continuation = LoadingFromDatabaseTaskContinuation {
-                    context: continuation_context,
-                    pending_since: continuation_pending_since,
-                }
-            );
-            return ActionEffect::Unchanged;
-        };
-        if *pending_since != continuation_pending_since || *context != continuation_context {
-            log::warn!(
-                "State changed while loading from database: current state {self:?}, continuation {continuation:?} - discarding {joined:?}",
-                continuation = LoadingFromDatabaseTaskContinuation {
-                    context: continuation_context,
-                    pending_since: continuation_pending_since,
-                }
-            );
-            return ActionEffect::Unchanged;
+        match self {
+            Self::LoadingFromDatabase {
+                context,
+                state: LoadingFromDatabaseState::Pending { since, task },
+            } if *since == continuation.pending_since && *context == continuation.context => {
+                debug_assert!(task.is_finished());
+            }
+            _ => {
+                log::warn!(
+                    "State changed while loading from database: current state {self:?}, continuation {continuation:?} - discarding {joined:?}"
+                );
+                return ActionEffect::Unchanged;
+            }
         }
-        debug_assert!(task.is_finished());
 
         match joined {
             JoinedTask::Completed(Ok(next_state)) => {
@@ -890,7 +795,7 @@ impl State {
                 log::warn!("Failed to load state from database: {err}");
                 let error = err.to_string();
                 *self = Self::LoadingFromDatabase {
-                    context: continuation_context,
+                    context: continuation.context,
                     state: LoadingFromDatabaseState::Finished(
                         LoadingFromDatabaseFinishedState::Failed { error },
                     ),
@@ -957,33 +862,17 @@ impl State {
         joined: JoinedTask<anyhow::Result<Outcome>>,
         continuation: SynchronizingVfsTaskContinuation,
     ) -> ActionEffect {
-        let Self::SynchronizingVfs {
-            state:
-                SynchronizingVfsState::Pending {
-                    since: pending_since,
-                    task: _,
-                },
-            context,
-        } = self
-        else {
-            log::info!(
-                "State changed while pending: current state {self:?}, continuation {continuation:?} - discarding {joined:?}"
-            );
-            return ActionEffect::Unchanged;
-        };
-        let SynchronizingVfsTaskContinuation {
-            context: continuation_context,
-            pending_since: continuation_pending_since,
-        } = continuation;
-        if continuation_pending_since != *pending_since || continuation_context != *context {
-            log::info!(
-                "State changed while pending: current state {self:?}, continuation {continuation:?} - discarding {joined:?}",
-                continuation = SynchronizingVfsTaskContinuation {
-                    context: continuation_context,
-                    pending_since: continuation_pending_since,
-                }
-            );
-            return ActionEffect::Unchanged;
+        match self {
+            Self::SynchronizingVfs {
+                context,
+                state: SynchronizingVfsState::Pending { since, .. },
+            } if *since == continuation.pending_since && *context == continuation.context => {}
+            _ => {
+                log::info!(
+                    "State changed while pending: current state {self:?}, continuation {continuation:?} - discarding {joined:?}"
+                );
+                return ActionEffect::Unchanged;
+            }
         }
 
         let next_state = match joined {
@@ -1002,10 +891,40 @@ impl State {
         };
         *self = Self::SynchronizingVfs {
             state: next_state,
-            context: continuation_context,
+            context: continuation.context,
         };
 
         ActionEffect::Changed
+    }
+
+    /// Reload the collection after synchronization has finished.
+    ///
+    /// Returns the finished state or `None` if not applicable.
+    fn finish_synchronizing_vfs(
+        &mut self,
+        this: &SharedState,
+        rt: &tokio::runtime::Handle,
+        env: &Arc<Environment>,
+    ) -> (ActionEffect, Option<SynchronizingVfsFinishedState>) {
+        match std::mem::replace(self, Self::Void) {
+            Self::SynchronizingVfs {
+                context: SynchronizingVfsContext { entity },
+                state: SynchronizingVfsState::Finished(finished_state),
+            } => {
+                let context = LoadingFromDatabaseContext {
+                    entity_uid: entity.raw.hdr.uid,
+                    loaded_before: None,
+                };
+                let _abort_handle =
+                    self.spawn_loading_from_database_task_unchecked(this, rt, env, context);
+                (ActionEffect::Changed, Some(finished_state))
+            }
+            old_self => {
+                // Restore old state.
+                *self = old_self;
+                (ActionEffect::Unchanged, None)
+            }
+        }
     }
 
     /// Map an URL to the corresponding content path.
@@ -1066,14 +985,8 @@ pub struct SynchronizingVfsTaskContinuation {
 pub type SynchronizeVfsResult = anyhow::Result<batch::synchronize_collection_vfs::Outcome>;
 
 /// Manages the mutable, observable state
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SharedState(Publisher<State>);
-
-impl Clone for SharedState {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
 
 impl SharedState {
     #[must_use]
@@ -1097,7 +1010,7 @@ impl SharedState {
     }
 
     pub fn reset(&self) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, State::reset)
+        self.0.modify(State::reset)
     }
 
     pub fn spawn_restoring_from_music_directory_task(
@@ -1108,25 +1021,18 @@ impl SharedState {
         new_music_dir: DirPath<'_>,
         restore_entity: RestoreEntityStrategy,
         nested_music_dirs: NestedMusicDirectoriesStrategy,
-    ) -> anyhow::Result<SpawnRestoringFromMusicDirectoryTaskReaction> {
-        modify_shared_state_result(
-            &self.0,
-            |state| {
-                state.spawn_restoring_from_music_directory_task(
-                    self,
-                    rt,
-                    env,
-                    kind,
-                    new_music_dir,
-                    restore_entity,
-                    nested_music_dirs,
-                )
-            },
-            |result| match result {
-                Ok(reaction) => reaction.effect(),
-                Err(_) => ActionEffect::Unchanged,
-            },
-        )
+    ) -> SpawnRestoringFromMusicDirectoryTaskReaction {
+        self.0.modify(|state| {
+            state.spawn_restoring_from_music_directory_task(
+                self,
+                rt,
+                env,
+                kind,
+                new_music_dir,
+                restore_entity,
+                nested_music_dirs,
+            )
+        })
     }
 
     pub fn spawn_loading_from_database_task(
@@ -1144,7 +1050,7 @@ impl SharedState {
         joined: JoinedTask<anyhow::Result<State>>,
         continuation: RestoringFromMusicDirectoryTaskContinuation,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
+        self.0.modify(|state| {
             state.continue_after_restoring_from_music_directory_task_joined(joined, continuation)
         })
     }
@@ -1154,7 +1060,7 @@ impl SharedState {
         joined: JoinedTask<anyhow::Result<State>>,
         continuation: LoadingFromDatabaseTaskContinuation,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
+        self.0.modify(|state| {
             state.continue_after_loading_from_database_task_joined(joined, continuation)
         })
     }
@@ -1183,39 +1089,13 @@ impl SharedState {
             log::debug!("Resuming finish_synchronizing_vfs_task");
 
             drop(subscriber.read_ack());
-            let mut finished_state_before = None;
-            self.0.modify(|state| match state {
-                State::SynchronizingVfs {
-                    context: sync_context,
-                    state: sync_state,
-                } => match sync_state {
-                    SynchronizingVfsState::Pending { .. } => {
-                        debug_assert!(finished_state_before.is_none());
-                        false
-                    }
-                    SynchronizingVfsState::Finished(finished_state) => {
-                        let entity_uid = sync_context.entity.hdr.uid.clone();
-                        finished_state_before = Some(std::mem::replace(
-                            finished_state,
-                            // Replace with a dummy placeholder that is overwritten immediately after.
-                            SynchronizingVfsFinishedState::Aborted,
-                        ));
-                        *state = State::Void;
-                        let context = LoadingFromDatabaseContext {
-                            entity_uid,
-                            loaded_before: None,
-                        };
-                        let _abort_handle = state
-                            .spawn_loading_from_database_task_unchecked(self, rt, env, context);
-                        true
-                    }
-                },
-                _ => false,
-            });
-            let Some(finished_state) = finished_state_before else {
-                continue;
-            };
-            break (ActionEffect::Changed, Ok(finished_state));
+            let (effect, finished_state) =
+                modify_shared_state_action_effect_result(&self.0, |state| {
+                    state.finish_synchronizing_vfs(self, rt, env)
+                });
+            if let Some(finished_state) = finished_state {
+                break (effect, Ok(finished_state));
+            }
         }
     }
 
@@ -1224,7 +1104,7 @@ impl SharedState {
         joined: JoinedTask<anyhow::Result<Outcome>>,
         continuation: SynchronizingVfsTaskContinuation,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
+        self.0.modify(|state| {
             state.continue_after_synchronizing_vfs_task_joined(joined, continuation)
         })
     }
@@ -1232,76 +1112,31 @@ impl SharedState {
 
 pub type SharedStateRef<'a> = discro::Ref<'a, State>;
 
-#[derive(Debug, Clone)]
-struct LoadStateFromDatabaseParams {
-    entity_uid: Option<EntityUid>,
-    context: Option<RestoringFromMusicDirectoryContext>,
+async fn load_state_from_database(
+    env: &Environment,
+    entity_uid: EntityUid,
+) -> anyhow::Result<State> {
+    let Some(entity_with_summary) = refresh_entity_from_db(env, entity_uid.clone()).await? else {
+        let context = LoadingFromDatabaseContext {
+            entity_uid,
+            loaded_before: None,
+        };
+        let state = LoadingFromDatabaseState::Finished(LoadingFromDatabaseFinishedState::Failed {
+            error: "not found".to_owned(),
+        });
+        return Ok(State::LoadingFromDatabase { context, state });
+    };
+    Ok(State::loading_from_database_succeeded(entity_with_summary))
 }
 
-async fn load_state_from_database<E>(
-    env: E,
-    params: LoadStateFromDatabaseParams,
-) -> anyhow::Result<State>
-where
-    E: AsRef<Environment> + Send + 'static,
-{
-    let LoadStateFromDatabaseParams {
-        entity_uid,
-        context,
-    } = params;
-    let entity_with_summary = if let Some(entity_uid) = entity_uid.as_ref() {
-        refresh_entity_from_db(env.as_ref(), entity_uid.clone()).await?
-    } else {
-        None
-    };
-    let Some(context) = context else {
-        return Ok(entity_with_summary.map_or_else(
-            || {
-                if let Some(entity_uid) = entity_uid {
-                    let context = LoadingFromDatabaseContext {
-                        entity_uid,
-                        loaded_before: None,
-                    };
-                    let state = LoadingFromDatabaseState::Finished(
-                        LoadingFromDatabaseFinishedState::Failed {
-                            error: "not found".to_owned(),
-                        },
-                    );
-                    State::LoadingFromDatabase { context, state }
-                } else {
-                    State::Void
-                }
-            },
-            State::loading_from_database_succeeded,
-        ));
-    };
-    if let Some(entity_with_summary) = entity_with_summary {
-        let RestoringFromMusicDirectoryContext {
-            kind, music_dir, ..
-        } = &context;
-        if kind.is_none() || kind == &entity_with_summary.entity.body.kind {
-            let entity_music_dir = vfs_music_dir(&entity_with_summary.entity.body);
-            if entity_music_dir.as_ref() == Some(music_dir) {
-                return Ok(State::loading_from_database_succeeded(entity_with_summary));
-            }
-        }
-        log::debug!(
-            "Discarding collection {uid}",
-            uid = entity_with_summary.entity.hdr.uid
-        );
-    }
-    context.restore(env.as_ref()).await
-}
-
-async fn synchronize_vfs<E, ReportProgressFn>(
-    env: E,
+async fn synchronize_vfs<ReportProgressFn>(
+    env: &Environment,
     entity_uid: EntityUid,
     import_track_config: ImportTrackConfig,
     report_progress_fn: ReportProgressFn,
     abort_flag: Arc<AtomicBool>,
 ) -> SynchronizeVfsResult
 where
-    E: AsRef<Environment> + Send + 'static,
     ReportProgressFn: FnMut(batch::synchronize_collection_vfs::Progress) + Clone + Send + 'static,
 {
     let params = batch::synchronize_collection_vfs::Params {
@@ -1315,7 +1150,7 @@ where
         unsynchronized_tracks: UnsynchronizedTracks::Find,
     };
     batch::synchronize_collection_vfs::synchronize_collection_vfs(
-        env.as_ref().db_gatekeeper(),
+        env.db_gatekeeper(),
         entity_uid,
         params,
         std::convert::identity,
@@ -1344,13 +1179,9 @@ impl SynchronizingVfsTask {
         let progress = progress_pub.observe();
         let abort_flag = Arc::new(AtomicBool::new(false));
 
-        let worker_task = rt.spawn({
-            let report_progress_fn = {
-                // TODO: How to avoid wrapping the publisher?
-                let progress_pub = Arc::new(Mutex::new(progress_pub));
-                move |progress: Progress| {
-                    progress_pub.lock().unwrap().write(Some(progress));
-                }
+        let worker = {
+            let report_progress_fn = move |progress: Progress| {
+                progress_pub.write(Some(progress));
             };
             // TODO: Customize faceted tag mapping
             let import_track_config = predefined_import_track_config();
@@ -1359,7 +1190,7 @@ impl SynchronizingVfsTask {
             async move {
                 log::debug!("Synchronizing collection with local file system...");
                 synchronize_vfs(
-                    env,
+                    &env,
                     entity_uid,
                     import_track_config,
                     report_progress_fn,
@@ -1367,20 +1198,15 @@ impl SynchronizingVfsTask {
                 )
                 .await
             }
-        });
-        let abort_worker_task = worker_task.abort_handle();
-        let _supervisor_task = rt.spawn({
-            async move {
-                let joined = JoinedTask::join(worker_task).await;
-                let _effect =
-                    state.continue_after_synchronizing_vfs_task_joined(joined, continuation);
-            }
+        };
+        let task = spawn_supervised_task(rt, worker, move |joined| {
+            let _ = state.continue_after_synchronizing_vfs_task_joined(joined, continuation);
         });
 
         Self {
             progress,
             abort_flag,
-            task: abort_worker_task,
+            task,
         }
     }
 

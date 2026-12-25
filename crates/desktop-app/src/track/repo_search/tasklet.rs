@@ -84,10 +84,9 @@ pub fn on_collection_state_changed(
                 let state = collection_state_sub.read_ack();
                 // We are only interested in the collection UID if the collection is ready,
                 // even though it is available in other states as well.
-                match &*state {
-                    collection::State::Ready { entity, .. } => Some(entity.hdr.uid.clone()),
-                    _ => None,
-                }
+                state
+                    .entity_with_summary()
+                    .map(|(entity, _)| entity.hdr.uid.clone())
             };
             let _ = this.update_collection_uid(&mut collection_uid);
         }

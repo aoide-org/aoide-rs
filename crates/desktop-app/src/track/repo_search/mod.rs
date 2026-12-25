@@ -14,7 +14,7 @@ use aoide_core::{
 };
 use aoide_core_api::{Pagination, track::search::Params};
 
-use crate::{ActionEffect, Environment, JoinedTask, modify_shared_state_action_effect};
+use crate::{ActionEffect, Environment, JoinedTask, spawn_supervised_task};
 
 pub mod tasklet;
 
@@ -238,14 +238,18 @@ impl FetchState {
         }
     }
 
-    fn replace_fetched_entity(&mut self, mut entity: Entity) -> ActionEffect {
+    /// Replace a fetched entity with a newer revision.
+    ///
+    /// Also returns whether the given entity is considered as modified, i.e.
+    /// `false` only if the same or a newer revision has already been fetched.
+    fn replace_fetched_entity(&mut self, mut entity: Entity) -> (bool, ActionEffect) {
         let Some(fetched_entity) = self.fetched_entities_mut().and_then(|fetched_entities| {
             fetched_entities
                 .iter_mut()
                 .find(|fetched_entity| fetched_entity.entity.hdr.uid == entity.hdr.uid)
         }) else {
             log::debug!("Fetched entity {uid} not found", uid = entity.hdr.uid);
-            return ActionEffect::Unchanged;
+            return (true, ActionEffect::Unchanged);
         };
         if fetched_entity.entity.hdr.rev >= entity.hdr.rev {
             log::debug!(
@@ -253,7 +257,7 @@ impl FetchState {
                 old_hdr = fetched_entity.entity.hdr,
                 new_hdr = entity.hdr
             );
-            return ActionEffect::Unchanged;
+            return (false, ActionEffect::Unchanged);
         }
         if entity.body.content_url.is_none() {
             // The content path and therefore the resolved URL is not supposed to change.
@@ -277,7 +281,7 @@ impl FetchState {
         // hashes would need to be recalculated and the memo would change, forcing
         // consumers to replace all fetched entities instead of only a single one.
         fetched_entity.entity = entity;
-        ActionEffect::Changed
+        (true, ActionEffect::Changed)
     }
 
     #[must_use]
@@ -322,10 +326,10 @@ impl FetchState {
         ActionEffect::Changed
     }
 
-    /// Append the newly fetched entities.
+    /// Take the entities out of the pending state after the task has finished.
     ///
-    /// Entities that have already been fetched before are skipped.
-    fn fetching_more_succeeded(&mut self, mut fetched_entities: Vec<Entity>, can_fetch_more: bool) {
+    /// The caller is responsible for replacing the pending state afterwards.
+    fn take_fetched_entities_before(&mut self) -> Option<Vec<FetchedEntity>> {
         let Self::Pending {
             fetched_entities_before,
             since: _,
@@ -335,8 +339,14 @@ impl FetchState {
             unreachable!();
         };
         debug_assert!(task.is_finished());
-        let mut fetched_entities_before =
-            std::mem::take(fetched_entities_before).unwrap_or_default();
+        fetched_entities_before.take()
+    }
+
+    /// Append the newly fetched entities.
+    ///
+    /// Entities that have already been fetched before are skipped.
+    fn fetching_more_succeeded(&mut self, mut fetched_entities: Vec<Entity>, can_fetch_more: bool) {
+        let mut fetched_entities_before = self.take_fetched_entities_before().unwrap_or_default();
         {
             let fetched_uids_before: HashSet<&TrackUid> = fetched_entities_before
                 .iter()
@@ -379,35 +389,15 @@ impl FetchState {
 
     fn fetching_more_failed(&mut self, error: anyhow::Error) {
         log::warn!("Fetching more failed: {error}");
-        let Self::Pending {
-            fetched_entities_before,
-            since: _,
-            task,
-        } = self
-        else {
-            unreachable!();
-        };
-        debug_assert!(task.is_finished());
-        let fetched_entities_before = std::mem::take(fetched_entities_before);
         *self = Self::Failed {
-            fetched_entities_before,
+            fetched_entities_before: self.take_fetched_entities_before(),
             error,
         };
     }
 
     fn fetching_more_cancelled(&mut self) {
         log::debug!("Fetching more cancelled");
-        let Self::Pending {
-            fetched_entities_before,
-            since: _,
-            task,
-        } = self
-        else {
-            unreachable!();
-        };
-        debug_assert!(task.is_finished());
-        let fetched_entities_before = std::mem::take(fetched_entities_before);
-        if let Some(fetched_entities) = fetched_entities_before {
+        if let Some(fetched_entities) = self.take_fetched_entities_before() {
             *self = Self::Ready {
                 fetched_entities,
                 can_fetch_more: true,
@@ -577,7 +567,6 @@ impl State {
     }
 
     #[must_use]
-    #[expect(clippy::missing_panics_doc)] // Never panics
     pub fn update_memo_delta(&self, memo: &Memo) -> (MemoDelta, MemoDiff) {
         let Self {
             default_params,
@@ -612,32 +601,18 @@ impl State {
             debug_assert_eq!(memo.clone().apply_delta(delta.clone()), &self.clone_memo());
             return (delta, MemoDiff::Unchanged);
         }
-        let mut fetched_entities_diff = FetchedEntitiesDiff::Replace;
-        if let (Some(fetched_entities), Some(memo_fetched_entities)) =
-            (&fetch.fetched_entities, &memo_fetch.fetched_entities)
-        {
-            let FetchedEntitiesMemo {
-                offset,
-                offset_hash: _,
-            } = fetched_entities;
-            let FetchedEntitiesMemo {
-                offset: memo_offset,
-                offset_hash: memo_offset_hash,
-            } = memo_fetched_entities;
-            if *memo_offset > 0
-                && memo_offset <= offset
-                && *memo_offset_hash
-                    == self
-                        .fetched_entities()
-                        .unwrap()
-                        .get(*memo_offset - 1)
-                        .unwrap()
-                        .offset_hash
-            {
-                // Optimize update by only appending the newly fetched entities.
-                fetched_entities_diff = FetchedEntitiesDiff::Append;
-            }
-        }
+        let can_append = memo_fetch.fetched_entities.as_ref().is_some_and(|memo| {
+            memo.offset
+                .checked_sub(1)
+                .and_then(|last_index| self.fetched_entities()?.get(last_index))
+                .is_some_and(|last| last.offset_hash == memo.offset_hash)
+        });
+        let fetched_entities_diff = if can_append {
+            // Optimize update by only appending the newly fetched entities.
+            FetchedEntitiesDiff::Append
+        } else {
+            FetchedEntitiesDiff::Replace
+        };
         delta.fetch = Some(fetch);
         debug_assert_eq!(memo.clone().apply_delta(delta.clone()), &self.clone_memo());
         (
@@ -780,15 +755,10 @@ impl State {
     }
 
     fn replace_fetched_entity(&mut self, entity: Entity) -> ActionEffect {
-        let is_modified = !self.fetched_entities().is_some_and(|fetched_entities| {
-            fetched_entities.iter().any(|fetched_entity| {
-                fetched_entity.entity.hdr.uid == entity.hdr.uid
-                    && fetched_entity.entity.hdr.rev >= entity.hdr.rev
-            })
-        });
+        let (is_modified, effect) = self.fetch.replace_fetched_entity(entity);
         // Modified entities that have not been fetched yet are also affected.
         self.fetch_cursor.is_outdated |= is_modified;
-        self.fetch.replace_fetched_entity(entity)
+        effect
     }
 
     fn spawn_fetching_more_task(
@@ -847,7 +817,7 @@ impl State {
             }
         };
 
-        let worker_task = rt.spawn({
+        let worker = {
             let env = Arc::clone(env);
             let collection_uid = collection_uid.clone();
             let params = continuation.context.params.clone();
@@ -856,20 +826,16 @@ impl State {
             let limit = limit.map(|limit| limit.get().try_into().expect("convertible"));
             let pagination = Pagination { limit, offset };
             async move { search(env.db_gatekeeper(), collection_uid, params, pagination).await }
-        });
-        let abort_worker_task = worker_task.abort_handle();
-        let _supervisor_task = rt.spawn({
-            let this = this.clone();
-            async move {
-                let joined = JoinedTask::join(worker_task).await;
-                let _ = this.continue_after_fetching_more_task_joined(joined, continuation);
-            }
+        };
+        let this = this.clone();
+        let task = spawn_supervised_task(rt, worker, move |joined| {
+            let _ = this.continue_after_fetching_more_task_joined(joined, continuation);
         });
 
         self.fetch = FetchState::Pending {
             fetched_entities_before,
             since: pending_since,
-            task: abort_worker_task,
+            task,
         };
 
         ActionEffect::MaybeChanged
@@ -916,20 +882,19 @@ impl SharedState {
     }
 
     pub fn reset(&self) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, State::reset)
+        self.0.modify(State::reset)
     }
 
     pub fn update_collection_uid(
         &self,
         collection_uid: &mut Option<CollectionUid>,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
-            state.update_collection_uid(collection_uid)
-        })
+        self.0
+            .modify(|state| state.update_collection_uid(collection_uid))
     }
 
     pub fn update_params(&self, params: &mut Params) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| state.update_params(params))
+        self.0.modify(|state| state.update_params(params))
     }
 
     pub fn spawn_fetching_more_task(
@@ -938,9 +903,8 @@ impl SharedState {
         env: &Arc<Environment>,
         fetch_limit: Option<NonZeroUsize>,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
-            state.spawn_fetching_more_task(self, rt, env, fetch_limit)
-        })
+        self.0
+            .modify(|state| state.spawn_fetching_more_task(self, rt, env, fetch_limit))
     }
 
     fn continue_after_fetching_more_task_joined(
@@ -948,13 +912,12 @@ impl SharedState {
         joined: JoinedTask<FetchMoreResult>,
         continuation: FetchMoreTaskContinuation,
     ) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| {
-            state.continue_after_fetching_more_task_joined(joined, continuation)
-        })
+        self.0
+            .modify(|state| state.continue_after_fetching_more_task_joined(joined, continuation))
     }
 
     pub fn reset_fetched(&self) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, State::reset_fetched)
+        self.0.modify(State::reset_fetched)
     }
 
     /// Replace a single fetched entity with a newer revision.
@@ -970,7 +933,7 @@ impl SharedState {
     /// that maintain a copy of the fetched entities must replace the
     /// modified entity explicitly.
     pub fn replace_fetched_entity(&self, entity: Entity) -> ActionEffect {
-        modify_shared_state_action_effect(&self.0, |state| state.replace_fetched_entity(entity))
+        self.0.modify(|state| state.replace_fetched_entity(entity))
     }
 }
 

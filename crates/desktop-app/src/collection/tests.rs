@@ -76,16 +76,14 @@ async fn restoring_the_same_music_dir_must_not_replace_a_running_synchronization
     task.unwrap();
 
     // The collection feeds its music directory back into the settings.
-    let reaction = shared_state
-        .spawn_restoring_from_music_directory_task(
-            &rt,
-            &env,
-            None,
-            DirPath::from_owned(MUSIC_DIR.into()),
-            RestoreEntityStrategy::Load,
-            NestedMusicDirectoriesStrategy::Deny,
-        )
-        .unwrap();
+    let reaction = shared_state.spawn_restoring_from_music_directory_task(
+        &rt,
+        &env,
+        None,
+        DirPath::from_owned(MUSIC_DIR.into()),
+        RestoreEntityStrategy::Load,
+        NestedMusicDirectoriesStrategy::Deny,
+    );
 
     assert!(matches!(
         reaction,

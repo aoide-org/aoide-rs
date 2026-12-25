@@ -39,13 +39,9 @@ async fn update_music_dir(
             restore_entity,
             nested_music_directories,
         ) {
-            Ok(SpawnRestoringFromMusicDirectoryTaskReaction::SpawnedAndChanged(task)) => task,
-            Ok(SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged) => {
+            SpawnRestoringFromMusicDirectoryTaskReaction::SpawnedAndChanged(task) => task,
+            SpawnRestoringFromMusicDirectoryTaskReaction::Unchanged => {
                 // Nothing to do.
-                return;
-            }
-            Err(err) => {
-                log::warn!("Failed to restore from music directory: {err:#}");
                 return;
             }
         };
@@ -110,7 +106,7 @@ pub fn on_settings_state_changed(
             let settings = some_or_break!(settings.upgrade());
             let (music_dir, collection_kind) = {
                 let settings = settings_subscriber.read_ack();
-                let music_dir = settings.music_dir().cloned().map(DirPath::into_owned);
+                let music_dir = settings.music_dir.clone();
                 let collection_kind = settings.collection_kind.clone();
                 (music_dir, collection_kind)
             };
