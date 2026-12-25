@@ -123,6 +123,25 @@ fn waveform_positions() {
 }
 
 #[test]
+fn minute_markers() {
+    let rect = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(240.0, 40.0));
+    let markers = |mins: f32| {
+        minute_marker_positions(rect, Duration::from_secs_f32(mins * 60.0))
+            .map(|x| x.round() as u32)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(Vec::<u32>::new(), markers(0.5));
+    // Excluding the start and the end
+    assert_eq!(Vec::<u32>::new(), markers(1.0));
+    assert_eq!(vec![160, 220, 280], markers(4.0));
+    assert_eq!(vec![196, 292], markers(2.5));
+    // Every 5 minutes, because the markers would be too close otherwise.
+    assert_eq!(vec![130, 160, 190, 220, 250, 280, 310], markers(40.0));
+    // Far too long
+    assert_eq!(Vec::<u32>::new(), markers(1_000_000.0));
+}
+
+#[test]
 fn mesh_of_waveform() {
     let rect = Rect::from_min_size(Pos2::new(10.0, 0.0), Vec2::new(100.0, 40.0));
     for bins in [vec![], vec![bin(1.0, 0.5, 0.2, 0.1); 3]] {

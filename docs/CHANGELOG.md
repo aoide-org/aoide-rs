@@ -16,7 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request and response schemas are derived from the JSON schemas of the corresponding types.
 - Web API: Interactive API documentation (Swagger UI) at `/swagger-ui`.
 - File collection app: Embedded player with a mono waveform display for playing the selected tracks.
-  The waveform is colored by low/mid/high (red/green/blue) frequencies.
+  The waveform is colored by low/mid/high (red/green/blue) frequencies. Markers at the upper edge
+  indicate full minutes.
 
 ### Changed
 

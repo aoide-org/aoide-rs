@@ -52,6 +52,17 @@ const WAVEFORM_PLAYED_OPACITY: f32 = 0.5;
 /// Bright colors are invisible on a bright background.
 const WAVEFORM_LIGHT_MODE_BRIGHTNESS: f32 = 0.75;
 
+/// The height of the minute markers at the upper edge of the waveform.
+const MINUTE_MARKER_HEIGHT: f32 = 6.0;
+
+/// The minimum horizontal distance between adjacent minute markers.
+const MINUTE_MARKER_MIN_DISTANCE: f32 = 8.0;
+
+/// The number of minutes between adjacent minute markers.
+///
+/// The first one that satisfies [`MINUTE_MARKER_MIN_DISTANCE`] is used.
+const MINUTE_MARKER_INTERVALS: [u32; 5] = [1, 5, 10, 30, 60];
+
 struct QueuedTrack {
     file_path: PathBuf,
     label: String,
@@ -449,6 +460,13 @@ fn render_waveform(
             Stroke::new(1.0, remaining_color),
         );
     }
+    for x in minute_marker_positions(rect, duration) {
+        painter.vline(
+            x,
+            rect.top()..=rect.top() + MINUTE_MARKER_HEIGHT,
+            Stroke::new(1.0, visuals.text_color()),
+        );
+    }
     painter.vline(
         position_x,
         rect.y_range(),
@@ -471,6 +489,26 @@ fn render_waveform(
     }
     let pointer_pos = response.interact_pointer_pos()?;
     Some(x_to_position(rect, pointer_pos.x, duration))
+}
+
+/// The horizontal positions of the minute markers.
+///
+/// Excludes both the start and the end of the track. Empty if the track is too
+/// long for displaying distinguishable markers.
+fn minute_marker_positions(rect: Rect, duration: Duration) -> impl Iterator<Item = f32> {
+    MINUTE_MARKER_INTERVALS
+        .into_iter()
+        .map(|minutes| Duration::from_secs(60) * minutes)
+        .find(|interval| {
+            interval.div_duration_f32(duration) * rect.width() >= MINUTE_MARKER_MIN_DISTANCE
+        })
+        .into_iter()
+        .flat_map(move |interval| {
+            (1..)
+                .map(move |index| interval * index)
+                .take_while(move |position| *position < duration)
+        })
+        .map(move |position| position_to_x(rect, position, duration))
 }
 
 /// A filled shape with smooth color gradients.
