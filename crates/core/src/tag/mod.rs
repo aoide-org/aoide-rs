@@ -714,14 +714,11 @@ impl<'a> TagsMap<'a> {
     ) -> Option<(&'b FacetKey, bool)> {
         let (facet_key, old_plain_tags) = self.find(&facet_key)?;
         let all_tag_labels_equal = {
-            if old_plain_tags.len() == new_plain_tags.len() {
-                old_plain_tags
+            old_plain_tags.len() == new_plain_tags.len()
+                && old_plain_tags
                     .iter()
                     .zip(new_plain_tags.iter())
                     .all(|(old_tag, new_tag)| old_tag.label == new_tag.label)
-            } else {
-                false
-            }
         };
         Some((facet_key, all_tag_labels_equal))
     }
