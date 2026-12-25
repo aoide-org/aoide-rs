@@ -1,13 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    env::current_exe,
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread::JoinHandle,
-};
+use std::{env::current_exe, fs, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 use directories::ProjectDirs;
 use tokio::signal;
@@ -40,21 +34,13 @@ pub fn app_dirs() -> Option<ProjectDirs> {
 }
 
 #[must_use]
-fn app_config_dir(app_dirs: &ProjectDirs) -> &Path {
-    app_dirs.config_dir()
-}
-
-#[must_use]
-pub fn new_config_file_path(app_dirs: &ProjectDirs, file_suffix: &str) -> PathBuf {
-    let mut path_buf = app_config_dir(app_dirs).to_path_buf();
-    path_buf.push("config");
-    path_buf.set_extension(file_suffix);
-    path_buf
+fn config_file_path(app_dirs: &ProjectDirs) -> PathBuf {
+    app_dirs.config_dir().join("config.ron")
 }
 
 #[must_use]
 pub fn load_app_config(app_dirs: &ProjectDirs) -> Config {
-    let file_path = new_config_file_path(app_dirs, "ron");
+    let file_path = config_file_path(app_dirs);
     log::info!(
         "Loading configuration from file: {file_path}",
         file_path = file_path.display()
@@ -74,7 +60,7 @@ pub fn load_app_config(app_dirs: &ProjectDirs) -> Config {
 }
 
 pub fn save_app_config(app_dirs: &ProjectDirs, config: &Config) {
-    let file_path = new_config_file_path(app_dirs, "ron");
+    let file_path = config_file_path(app_dirs);
     log::info!(
         "Saving current configuration into file: {file_path}",
         file_path = file_path.display()
@@ -179,7 +165,7 @@ fn run_headless(launcher: Arc<LauncherMutex>, config: Config, save_config_on_exi
     log::info!("Launching runtime");
     let runtime_thread = {
         let mut launcher_locked = launcher.lock();
-        match launcher_locked.launch_runtime(config, |state| {
+        match launcher_locked.launch_runtime(config.clone(), |state| {
             if let State::Running(RuntimeState::Listening { socket_addr }) = state {
                 // Publish socket address on stdout
                 println!("{socket_addr}");
@@ -191,7 +177,7 @@ fn run_headless(launcher: Arc<LauncherMutex>, config: Config, save_config_on_exi
                         let launcher = Arc::clone(&launcher);
                         async move {
                             shutdown_signal().await;
-                            if let Err(err) = launcher.lock().terminate_runtime(true) {
+                            if let Err(err) = launcher.lock().terminate_runtime() {
                                 log::error!("Failed to terminate runtime: {err}");
                             }
                         }
@@ -212,14 +198,12 @@ fn run_headless(launcher: Arc<LauncherMutex>, config: Config, save_config_on_exi
     log::info!("Resuming main thread");
 
     if save_config_on_exit {
-        if let (Some(app_dirs), Some(config)) = (app_dirs(), launcher.lock().config()) {
-            save_app_config(&app_dirs, config);
+        if let Some(app_dirs) = app_dirs() {
+            save_app_config(&app_dirs, &config);
         }
     } else {
         log::info!("Discarding current configuration");
     }
-
-    log::info!("Exiting");
 }
 
 async fn shutdown_signal() {

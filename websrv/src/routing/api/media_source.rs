@@ -39,11 +39,8 @@ pub(super) fn collected_router() -> OpenApiRouter<ApiState> {
             description = "Batch operation succeeded.",
             body = doc::RelocateMediaSourcesResponseBody,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn relocate(
@@ -74,11 +71,8 @@ async fn relocate(
             description = "Operation succeeded.",
             body = doc::PurgeOrphanedMediaSourcesOutcome,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn purge_orphaned(
@@ -118,11 +112,8 @@ async fn purge_orphaned(
             description = "Batch operation succeeded.",
             body = doc::PurgeUntrackedMediaSourcesOutcome,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn purge_untracked(

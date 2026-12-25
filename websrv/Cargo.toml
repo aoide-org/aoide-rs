@@ -27,13 +27,10 @@ ron.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tower-http = { version = "0.7.1", features = ["cors", "trace"] }
-tracing.workspace = true
-tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
-url = { workspace = true, features = ["serde"] }
+url.workspace = true
 utoipa = { version = "6.0.0", features = ["preserve_order", "preserve_path_order"] }
 utoipa-axum = "0.3.0"
 # The vendored Swagger UI avoids downloading it from GitHub during the build.

@@ -41,10 +41,7 @@ pub(super) fn collected_router() -> OpenApiRouter<ApiState> {
     ),
     responses(
         (status = 201, description = "The newly created playlist entity.", body = doc::PlaylistEntity),
-        (status = 400, response = doc::BadRequest),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn create(
@@ -136,12 +133,9 @@ async fn load_all(
     request_body(content = doc::Playlist, description = "The updated playlist."),
     responses(
         (status = 200, description = "The updated playlist entity.", body = doc::PlaylistEntity),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
         (status = 409, response = doc::Conflict),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn update(
@@ -200,12 +194,9 @@ async fn purge(
             description = "The updated playlist entity.",
             body = doc::PlaylistWithEntriesSummaryEntity,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
         (status = 409, response = doc::Conflict),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn patch_entries(
@@ -241,12 +232,9 @@ async fn patch_entries(
     ),
     responses(
         (status = 201, description = "The newly created playlist entity.", body = doc::PlaylistEntity),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
         (status = 409, response = doc::Conflict),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn create_collected(

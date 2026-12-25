@@ -12,6 +12,9 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::ApiState;
 use crate::openapi as doc;
 
+const SCHEMAS_DESCRIPTION: &str = "An object with the JSON schemas of the operation, keyed by \
+    `query`, `request`, and `response`. Only applicable keys are present.";
+
 pub(super) fn router() -> OpenApiRouter<ApiState> {
     OpenApiRouter::new()
         .routes(routes!(collection_create))
@@ -32,12 +35,7 @@ pub(super) fn router() -> OpenApiRouter<ApiState> {
     operation_id = "getCreateCollectionSchemas",
     tag = doc::SCHEMAS_TAG,
     responses(
-        (
-            status = 200,
-            description = "An object with the JSON schemas of the operation, keyed by `query`, \
-                `request`, and `response`. Only applicable keys are present.",
-            body = Object,
-        ),
+        (status = 200, description = SCHEMAS_DESCRIPTION, body = Object),
     ),
 )]
 async fn collection_create() -> Json<Value> {
@@ -60,12 +58,7 @@ async fn collection_create() -> Json<Value> {
     tag = doc::SCHEMAS_TAG,
     params(doc::CollectionUidPath),
     responses(
-        (
-            status = 200,
-            description = "An object with the JSON schemas of the operation, keyed by `query`, \
-                `request`, and `response`. Only applicable keys are present.",
-            body = Object,
-        ),
+        (status = 200, description = SCHEMAS_DESCRIPTION, body = Object),
     ),
 )]
 async fn collection_update() -> Json<Value> {
@@ -87,12 +80,7 @@ async fn collection_update() -> Json<Value> {
     operation_id = "getLoadCollectionsSchemas",
     tag = doc::SCHEMAS_TAG,
     responses(
-        (
-            status = 200,
-            description = "An object with the JSON schemas of the operation, keyed by `query`, \
-                `request`, and `response`. Only applicable keys are present.",
-            body = Object,
-        ),
+        (status = 200, description = SCHEMAS_DESCRIPTION, body = Object),
     ),
 )]
 async fn collection_load_all() -> Json<Value> {
@@ -115,12 +103,7 @@ async fn collection_load_all() -> Json<Value> {
     tag = doc::SCHEMAS_TAG,
     params(doc::CollectionUidPath),
     responses(
-        (
-            status = 200,
-            description = "An object with the JSON schemas of the operation, keyed by `query`, \
-                `request`, and `response`. Only applicable keys are present.",
-            body = Object,
-        ),
+        (status = 200, description = SCHEMAS_DESCRIPTION, body = Object),
     ),
 )]
 async fn collection_load_one() -> Json<Value> {
@@ -140,12 +123,7 @@ async fn collection_load_one() -> Json<Value> {
     operation_id = "getLoadCollectionKindsSchemas",
     tag = doc::SCHEMAS_TAG,
     responses(
-        (
-            status = 200,
-            description = "An object with the JSON schemas of the operation, keyed by `query`, \
-                `request`, and `response`. Only applicable keys are present.",
-            body = Object,
-        ),
+        (status = 200, description = SCHEMAS_DESCRIPTION, body = Object),
     ),
 )]
 async fn collection_load_all_kinds() -> Json<Value> {

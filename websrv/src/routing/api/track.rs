@@ -78,10 +78,7 @@ async fn load_one(
             description = "An unordered array of loaded tracks.",
             body = doc::LoadTracksResponseBody,
         ),
-        (status = 400, response = doc::BadRequest),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn load_many(
@@ -157,11 +154,8 @@ async fn export_metadata(
             description = "An array of track [URI, [UID, Revision]] tuples.",
             body = doc::ResolveTracksResponseBody,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn resolve(
@@ -193,11 +187,8 @@ async fn resolve(
             description = "An array of matching tracks in the requested order.",
             body = doc::SearchTracksResponseBody,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn search(
@@ -226,11 +217,8 @@ async fn search(
     request_body = doc::ReplaceTracksRequestBody,
     responses(
         (status = 200, description = "Batch operation succeeded.", body = doc::ReplaceTracksSummary),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn replace(
@@ -272,11 +260,8 @@ async fn replace(
             description = "Batch operation succeeded.",
             body = doc::ImportAndReplaceTracksOutcome,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn import_and_replace(
@@ -322,11 +307,8 @@ async fn import_and_replace(
             description = "An array of unsynchronized tracks.",
             body = doc::FindUnsynchronizedTracksResponseBody,
         ),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn find_unsynchronized(
@@ -368,11 +350,8 @@ async fn find_unsynchronized(
     request_body = doc::ExportTrackFilesRequestBody,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::ExportTrackFilesResponseBody),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn export_vfs(

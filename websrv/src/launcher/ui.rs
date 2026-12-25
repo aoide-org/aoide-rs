@@ -3,7 +3,6 @@
 
 use std::{
     ffi::OsStr,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,96 +18,48 @@ use parking_lot::Mutex;
 use rfd::FileDialog;
 
 use crate::{
-    LauncherMutex, app_dirs, join_runtime_thread, launcher::State as LauncherState,
-    runtime::State as RuntimeState, save_app_config, shutdown_signal,
+    LauncherMutex, app_dirs,
+    config::{Config, EndpointConfig},
+    join_runtime_thread,
+    launcher::State as LauncherState,
+    runtime::State as RuntimeState,
+    save_app_config, shutdown_signal,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NetworkConfig {
-    endpoint: EndpointConfig,
-}
-
-impl From<crate::config::NetworkConfig> for NetworkConfig {
-    fn from(from: crate::config::NetworkConfig) -> Self {
-        let crate::config::NetworkConfig { endpoint } = from;
-        Self {
-            endpoint: endpoint.into(),
-        }
-    }
-}
-
-impl TryFrom<NetworkConfig> for crate::config::NetworkConfig {
-    type Error = anyhow::Error;
-
-    fn try_from(from: NetworkConfig) -> anyhow::Result<Self> {
-        let NetworkConfig { endpoint } = from;
-        let endpoint = endpoint.try_into()?;
-        Ok(Self { endpoint })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EndpointConfig {
+/// Editable text fields of the configuration.
+#[derive(Debug)]
+struct ConfigForm {
     ip_addr: String,
     port: String,
-}
-
-impl From<crate::config::EndpointConfig> for EndpointConfig {
-    fn from(from: crate::config::EndpointConfig) -> Self {
-        let crate::config::EndpointConfig { ip_addr, port } = from;
-        Self {
-            ip_addr: ip_addr.to_string(),
-            port: port.to_string(),
-        }
-    }
-}
-
-impl TryFrom<EndpointConfig> for crate::config::EndpointConfig {
-    type Error = anyhow::Error;
-
-    fn try_from(from: EndpointConfig) -> anyhow::Result<Self> {
-        let EndpointConfig { ip_addr, port } = from;
-        let ip_addr = ip_addr.trim().parse()?;
-        let port = port.trim().parse()?;
-        Ok(Self { ip_addr, port })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DatabaseConfig {
     sqlite_storage: String,
 }
 
-impl From<crate::config::DatabaseConfig> for DatabaseConfig {
-    fn from(from: crate::config::DatabaseConfig) -> Self {
-        let sqlite_storage = from.connection.storage.to_string();
-        Self { sqlite_storage }
-    }
-}
-
-impl TryFrom<DatabaseConfig> for SqliteDatabaseStorage {
-    type Error = anyhow::Error;
-
-    fn try_from(from: DatabaseConfig) -> anyhow::Result<Self> {
-        let DatabaseConfig { sqlite_storage } = from;
-        let sqlite_storage = sqlite_storage.parse()?;
-        Ok(sqlite_storage)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Config {
-    network: NetworkConfig,
-    database: DatabaseConfig,
-}
-
-impl From<crate::config::Config> for Config {
-    fn from(from: crate::config::Config) -> Self {
-        let crate::config::Config { network, database } = from;
+impl From<&Config> for ConfigForm {
+    fn from(from: &Config) -> Self {
+        let EndpointConfig { ip_addr, port } = from.network.endpoint;
         Self {
-            network: network.into(),
-            database: database.into(),
+            ip_addr: ip_addr.to_string(),
+            port: port.to_string(),
+            sqlite_storage: from.database.connection.storage.to_string(),
         }
+    }
+}
+
+impl ConfigForm {
+    /// Update the configuration with all valid inputs.
+    ///
+    /// The endpoint is only updated if both the IP address and the port are valid.
+    fn apply_to(&self, config: &mut Config) {
+        let Self {
+            ip_addr,
+            port,
+            sqlite_storage,
+        } = self;
+        if let (Ok(ip_addr), Ok(port)) = (ip_addr.trim().parse(), port.trim().parse()) {
+            config.network.endpoint = EndpointConfig { ip_addr, port };
+        }
+        let Ok(storage) = sqlite_storage.parse();
+        config.database.connection.storage = storage;
     }
 }
 
@@ -116,9 +67,9 @@ impl From<crate::config::Config> for Config {
 pub(crate) struct App {
     launcher: Arc<LauncherMutex>,
     exit_flag: Arc<AtomicBool>,
-    last_config: crate::config::Config,
+    last_config: Config,
     state: State,
-    config: Config,
+    config_form: ConfigForm,
     last_error: Arc<Mutex<Option<String>>>,
 }
 
@@ -133,14 +84,14 @@ enum State {
 }
 
 impl App {
-    pub(crate) fn new(launcher: Arc<LauncherMutex>, config: crate::config::Config) -> Self {
-        let last_config = config.clone();
+    pub(crate) fn new(launcher: Arc<LauncherMutex>, config: Config) -> Self {
+        let config_form = ConfigForm::from(&config);
         Self {
             launcher,
             exit_flag: Arc::new(AtomicBool::new(false)),
-            last_config,
+            last_config: config,
             state: State::Setup,
-            config: config.into(),
+            config_form,
             last_error: Arc::new(Mutex::new(None)),
         }
     }
@@ -168,7 +119,7 @@ impl App {
         ui.label("Network IP:");
         ui.add_enabled(
             editing_enabled,
-            TextEdit::singleline(&mut self.config.network.endpoint.ip_addr).hint_text(
+            TextEdit::singleline(&mut self.config_form.ip_addr).hint_text(
                 "IPv6/IPv4 address, e.g a wildcard address like \"::\" (IPv6) or \"0.0.0.0\" \
                  (IPv4))",
             ),
@@ -178,7 +129,7 @@ impl App {
         ui.label("Network port:");
         ui.add_enabled(
             editing_enabled,
-            TextEdit::singleline(&mut self.config.network.endpoint.port)
+            TextEdit::singleline(&mut self.config_form.port)
                 .hint_text("port number, e.g. 8080 or 0 (ephemeral port)"),
         );
         ui.end_row();
@@ -187,7 +138,7 @@ impl App {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add_enabled(
                 editing_enabled,
-                TextEdit::singleline(&mut self.config.database.sqlite_storage).hint_text(format!(
+                TextEdit::singleline(&mut self.config_form.sqlite_storage).hint_text(format!(
                     ".sqlite file or {storage}",
                     storage = SqliteDatabaseStorage::InMemory
                 )),
@@ -201,21 +152,21 @@ impl App {
                     .add_filter("SQLite files", &["sqlite"])
                     .add_filter("All files", &["*"]);
                 if let Ok(SqliteDatabaseStorage::File { path: file_path }) =
-                    self.config.database.sqlite_storage.parse()
+                    self.config_form.sqlite_storage.parse()
                 {
-                    if is_existing_file(&file_path) {
+                    if file_path.is_file() {
                         if let Some(file_name) = file_path.file_name().and_then(OsStr::to_str) {
                             file_dialog = file_dialog.set_file_name(file_name);
                         }
                         if let Some(parent_path) = file_path.parent() {
                             file_dialog = file_dialog.set_directory(parent_path);
                         }
-                    } else if is_existing_directory(&file_path) {
-                        file_dialog = file_dialog.set_directory(file_path.display().to_string());
+                    } else if file_path.is_dir() {
+                        file_dialog = file_dialog.set_directory(&file_path);
                     }
                 }
                 if let Some(file_name) = file_dialog.pick_file() {
-                    self.config.database.sqlite_storage = file_name.display().to_string();
+                    self.config_form.sqlite_storage = file_name.display().to_string();
                 }
             }
         });
@@ -225,7 +176,7 @@ impl App {
             .add_enabled(editing_enabled, Button::new("Reset to defaults"))
             .clicked()
         {
-            self.config = crate::config::Config::default().into();
+            self.config_form = ConfigForm::from(&Config::default());
         }
         ui.end_row();
     }
@@ -252,7 +203,7 @@ impl App {
                 .add_enabled(stop_button_enabled, Button::new(stop_button_text))
                 .clicked()
             {
-                self.on_stop(ui.ctx(), true);
+                self.on_stop(ui.ctx());
             }
 
             let start_button_text = match launcher_state {
@@ -273,17 +224,8 @@ impl App {
 
     fn on_start(&mut self, ctx: &Context) {
         debug_assert!(matches!(self.state, State::Idle));
-        let Config {
-            network: network_config,
-            database: database_config,
-        } = self.config.clone();
         let mut next_config = self.last_config.clone();
-        if let Ok(network_config) = network_config.try_into() {
-            next_config.network = network_config;
-        }
-        if let Ok(storage) = database_config.try_into() {
-            next_config.database.connection.storage = storage;
-        }
+        self.config_form.apply_to(&mut next_config);
         let mut launcher = self.launcher.lock();
         *self.last_error.lock() = None;
         match launcher.launch_runtime(next_config.clone(), {
@@ -294,9 +236,8 @@ impl App {
             }
         }) {
             Ok(runtime_thread) => {
-                debug_assert_eq!(launcher.config(), Some(&next_config));
                 drop(launcher);
-                self.config = next_config.clone().into();
+                self.config_form = ConfigForm::from(&next_config);
                 self.last_config = next_config;
                 self.state = State::Running { runtime_thread };
                 ctx.request_repaint();
@@ -307,9 +248,9 @@ impl App {
         }
     }
 
-    fn on_stop(&mut self, ctx: &Context, abort_pending_tasks: bool) {
+    fn on_stop(&mut self, ctx: &Context) {
         debug_assert!(matches!(self.state, State::Running { .. }));
-        if let Err(err) = self.launcher.lock().terminate_runtime(abort_pending_tasks) {
+        if let Err(err) = self.launcher.lock().terminate_runtime() {
             log::error!("Failed to terminate runtime: {err}");
             return;
         }
@@ -335,6 +276,10 @@ impl App {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     log::debug!("Launcher is terminating");
+                    // Dropping the runtime might block and must not happen while
+                    // the launcher is locked, which would freeze the UI.
+                    let runtime = launcher.lock().take_runtime_on_termination();
+                    drop(runtime);
                     launcher.lock().reset_on_termination();
                     // The application state will be re-synchronized during
                     // the next invocation of update().
@@ -344,14 +289,6 @@ impl App {
             ctx.request_repaint();
         }
     }
-}
-
-fn is_existing_directory(path: &Path) -> bool {
-    path.canonicalize().as_deref().is_ok_and(Path::is_dir)
-}
-
-fn is_existing_file(path: &Path) -> bool {
-    path.canonicalize().as_deref().is_ok_and(Path::is_file)
 }
 
 impl eframe::App for App {
@@ -370,7 +307,7 @@ impl eframe::App for App {
                 | LauncherState::Running(RuntimeState::Terminating)
                 | LauncherState::Terminating => (),
                 LauncherState::Running(_) => {
-                    if let Err(err) = launcher.terminate_runtime(true) {
+                    if let Err(err) = launcher.terminate_runtime() {
                         log::error!("Failed to terminate runtime on exit: {err}");
                     }
                 }

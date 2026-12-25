@@ -1,14 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -145,10 +138,12 @@ pub(crate) enum State {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Command {
-    Terminate { abort_pending_tasks: bool },
+    Terminate,
 }
 
-fn provision_database(config: &DatabaseConfig) -> anyhow::Result<DatabaseConnectionGatekeeper> {
+pub(crate) fn provision_database(
+    config: &DatabaseConfig,
+) -> anyhow::Result<DatabaseConnectionGatekeeper> {
     let connection_pool = uc::database::provision_connection_pool(
         &config.connection,
         config.migrate_schema_on_startup,
@@ -161,7 +156,7 @@ fn provision_database(config: &DatabaseConfig) -> anyhow::Result<DatabaseConnect
 
 pub(crate) async fn run(
     config: Config,
-    command_rx: mpsc::UnboundedReceiver<Command>,
+    mut command_rx: mpsc::UnboundedReceiver<Command>,
     current_state_tx: discro::Publisher<Option<State>>,
 ) -> anyhow::Result<()> {
     let launched_at = Timestamp::now();
@@ -180,10 +175,7 @@ pub(crate) async fn run(
         "config": config,
         "environment": {
             "current_dir": std::env::current_dir().unwrap_or_default(),
-            "vars": std::env::vars().fold(HashMap::new(), |mut vars, (key, val)| {
-                debug_assert!(!vars.contains_key(&key));
-                vars.insert(key, val);
-                vars}),
+            "vars": std::env::vars().collect::<HashMap<_, _>>(),
         },
     }
     });
@@ -208,24 +200,11 @@ pub(crate) async fn run(
     log::info!("Listening on {socket_addr}");
     current_state_tx.write(Some(State::Listening { socket_addr }));
 
-    let abort_pending_tasks_on_termination = Arc::new(AtomicBool::new(false));
-    let shutdown_signal = {
-        let mut command_rx = command_rx;
-        let abort_pending_tasks_on_termination = Arc::clone(&abort_pending_tasks_on_termination);
-        async move {
-            tokio::select! {
-                Some(()) = server_shutdown_rx.recv() => (),
-                Some(command) = command_rx.recv() => {
-                    match command {
-                        Command::Terminate {
-                            abort_pending_tasks,
-                        } => {
-                            abort_pending_tasks_on_termination.store(abort_pending_tasks, Ordering::Release);
-                        }
-                    }
-                }
-                else => (),
-            }
+    let shutdown_signal = async move {
+        tokio::select! {
+            Some(()) = server_shutdown_rx.recv() => (),
+            Some(Command::Terminate) = command_rx.recv() => (),
+            else => (),
         }
     };
 

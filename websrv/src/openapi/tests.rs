@@ -1,32 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    num::{NonZeroU32, NonZeroU64},
-    sync::Arc,
-};
-
-use aoide_repo_sqlite::initialize_connection;
-use aoide_storage_sqlite::connection::{
-    Storage,
-    pool::{
-        create_connection_pool,
-        gatekeeper::{Config as GatekeeperConfig, Gatekeeper},
-    },
-};
+use std::sync::Arc;
 
 use super::*;
+use crate::config::DatabaseConfig;
 
 fn collect_openapi() -> utoipa::openapi::OpenApi {
-    let connection_pool =
-        create_connection_pool(&Storage::InMemory, NonZeroU32::MIN, initialize_connection).unwrap();
-    let gatekeeper = Gatekeeper::new(
-        connection_pool,
-        GatekeeperConfig {
-            acquire_read_timeout_millis: NonZeroU64::MIN,
-            acquire_write_timeout_millis: NonZeroU64::MIN,
-        },
-    );
+    let gatekeeper = crate::runtime::provision_database(&DatabaseConfig::default()).unwrap();
     crate::runtime::collect_openapi(Arc::new(gatekeeper))
 }
 
@@ -99,38 +80,35 @@ fn all_path_parameters_are_documented() {
     }
 }
 
+pub(super) fn assert_query_parameters_are_converted_losslessly<T: JsonSchema>() {
+    let schema = inline_json_schema::<T>();
+    let parameters = query_parameters::<T>();
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(properties.len(), parameters.len());
+    for (parameter, (name, mut expected_schema)) in parameters.into_iter().zip(properties) {
+        assert_eq!(parameter.name, name);
+        if let Some(description) = expected_schema
+            .as_object_mut()
+            .unwrap()
+            .remove("description")
+        {
+            assert_eq!(parameter.description.as_deref(), description.as_str());
+        }
+        assert_eq!(
+            serde_json::to_value(parameter.schema).unwrap(),
+            non_nullable(expected_schema),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn query_parameters_are_converted_losslessly() {
-    fn assert_lossless<T: JsonSchema>() {
-        let schema = inline_json_schema::<T>();
-        let parameters = query_parameters::<T>();
-        let properties = schema["properties"].as_object().unwrap();
-        assert_eq!(properties.len(), parameters.len());
-        for (parameter, (name, mut expected_schema)) in
-            parameters.into_iter().zip(properties.clone())
-        {
-            assert_eq!(parameter.name, name);
-            if let Some(description) = expected_schema
-                .as_object_mut()
-                .unwrap()
-                .remove("description")
-            {
-                assert_eq!(parameter.description.as_deref(), description.as_str());
-            }
-            assert_eq!(
-                serde_json::to_value(parameter.schema).unwrap(),
-                non_nullable(expected_schema),
-                "{name}"
-            );
-        }
-    }
-    assert_lossless::<api::collection::load_all::QueryParams>();
-    assert_lossless::<api::track::search::QueryParams>();
-    assert_lossless::<api::track::replace::QueryParams>();
-    assert_lossless::<api::track::import_and_replace::QueryParams>();
-    assert_lossless::<api::playlist::load_all::QueryParams>();
-    assert_lossless::<api::EntityRevQueryParams>();
-    assert_lossless::<storage::CleanseQueryParams>();
+    assert_all_query_parameters_are_converted_losslessly();
 }
 
 #[test]

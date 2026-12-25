@@ -6,19 +6,12 @@ use std::sync::Arc;
 use aoide_backend_webapi_json::media::tracker as api;
 use aoide_core::CollectionUid;
 use aoide_storage_sqlite::connection::pool::gatekeeper::Gatekeeper;
-use aoide_usecases::media::tracker::{
-    Progress, find_untracked_files::ProgressEvent as FindUntrackedProgressEvent,
-    import_files::ProgressEvent as ImportProgressEvent,
-    scan_directories::ProgressEvent as ScanProgressEvent,
-};
+use aoide_usecases::media::tracker::Progress;
 use aoide_websrv_axum_sqlite::{
     Json, Path, Result, spawn_blocking_read_task, spawn_blocking_write_task,
 };
 use axum::extract::State;
-use tokio::{
-    sync::{Mutex, watch},
-    task::JoinHandle,
-};
+use parking_lot::Mutex;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{AbortFlag, ApiState};
@@ -35,37 +28,30 @@ impl Default for SharedProgress {
 }
 
 impl SharedProgress {
-    /// Update the progress from events until the returned sender is dropped.
-    ///
-    /// The progress is reset to [`Progress::Idle`] when the returned task finishes.
-    fn watch<E>(
-        self,
-        initial: Progress,
-        progress_from_event: fn(&E) -> Progress,
-    ) -> (watch::Sender<Option<E>>, JoinHandle<()>)
-    where
-        E: Send + Sync + 'static,
-    {
-        let Self(progress) = self;
-        let (progress_event_tx, mut progress_event_rx) = watch::channel(None);
-        let watcher = tokio::spawn(async move {
-            *progress.lock().await = initial;
-            while progress_event_rx.changed().await.is_ok() {
-                let next = progress_event_rx.borrow().as_ref().map(progress_from_event);
-                // Borrow has already been released at this point
-                if let Some(next) = next {
-                    *progress.lock().await = next;
-                }
-            }
-            *progress.lock().await = Progress::Idle;
-        });
-        (progress_event_tx, watcher)
+    /// Start reporting the progress of a task until the returned guard is dropped.
+    fn start(self, initial: Progress) -> ProgressGuard {
+        let guard = ProgressGuard(self);
+        guard.update(initial);
+        guard
     }
 }
 
-async fn join_watcher(watcher: JoinHandle<()>) {
-    if let Err(err) = watcher.await {
-        log::error!("Failed to terminate media tracker progress watcher: {err}");
+/// Resets the progress to [`Progress::Idle`] when dropped.
+///
+/// Must be moved into the task to reset the progress even if the task
+/// is never started or if the request is cancelled.
+struct ProgressGuard(SharedProgress);
+
+impl ProgressGuard {
+    fn update(&self, progress: Progress) {
+        let Self(SharedProgress(shared)) = self;
+        *shared.lock() = progress;
+    }
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        self.update(Progress::Idle);
     }
 }
 
@@ -100,7 +86,7 @@ pub(super) fn collected_router() -> OpenApiRouter<ApiState> {
 async fn get_progress(
     State(SharedProgress(progress)): State<SharedProgress>,
 ) -> Json<api::Progress> {
-    let progress = progress.lock().await.clone();
+    let progress = progress.lock().clone();
     Json(progress.into())
 }
 
@@ -120,11 +106,8 @@ async fn get_progress(
     request_body = doc::MediaTrackerQueryStatusParams,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::MediaTrackerStatus),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn query_status(
@@ -166,11 +149,8 @@ async fn query_status(
     request_body = doc::MediaTrackerFsTraversalParams,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::MediaTrackerScanDirectoriesOutcome),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn scan_directories(
@@ -180,25 +160,21 @@ async fn scan_directories(
     Path(collection_uid): Path<CollectionUid>,
     Json(request_body): Json<api::scan_directories::RequestBody>,
 ) -> Result<Json<api::scan_directories::ResponseBody>> {
-    let (progress_event_tx, watcher) = progress.watch(
-        Progress::Scanning(Default::default()),
-        |event: &ScanProgressEvent| Progress::Scanning(event.progress.clone()),
-    );
-    let response = spawn_blocking_write_task(&gatekeeper, move |mut connection| {
+    let progress = progress.start(Progress::Scanning(Default::default()));
+    spawn_blocking_write_task(&gatekeeper, move |mut connection| {
         abort_flag.reset();
         api::scan_directories::handle_request(
             &mut connection,
             &collection_uid,
             request_body,
-            &mut |progress_event| {
-                progress_event_tx.send_replace(Some(progress_event));
+            &mut |event| {
+                progress.update(Progress::Scanning(event.progress));
             },
             &abort_flag,
         )
     })
-    .await;
-    join_watcher(watcher).await;
-    response.map(Json)
+    .await
+    .map(Json)
 }
 
 /// Import file contents from changed directories
@@ -221,11 +197,8 @@ async fn scan_directories(
     request_body = doc::MediaTrackerImportFilesParams,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::MediaTrackerImportFilesOutcome),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn import_files(
@@ -235,25 +208,21 @@ async fn import_files(
     Path(collection_uid): Path<CollectionUid>,
     Json(request_body): Json<api::import_files::RequestBody>,
 ) -> Result<Json<api::import_files::ResponseBody>> {
-    let (progress_event_tx, watcher) = progress.watch(
-        Progress::Importing(Default::default()),
-        |event: &ImportProgressEvent| Progress::Importing(event.summary.clone()),
-    );
-    let response = spawn_blocking_write_task(&gatekeeper, move |mut connection| {
+    let progress = progress.start(Progress::Importing(Default::default()));
+    spawn_blocking_write_task(&gatekeeper, move |mut connection| {
         abort_flag.reset();
         api::import_files::handle_request(
             &mut connection,
             &collection_uid,
             request_body,
-            &mut |progress_event| {
-                progress_event_tx.send_replace(Some(progress_event));
+            &mut |event| {
+                progress.update(Progress::Importing(event.summary));
             },
             &abort_flag,
         )
     })
-    .await;
-    join_watcher(watcher).await;
-    response.map(Json)
+    .await
+    .map(Json)
 }
 
 /// Discard tracked directories and their contents
@@ -280,11 +249,8 @@ async fn import_files(
     request_body = doc::MediaTrackerUntrackDirectoriesParams,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::MediaTrackerUntrackDirectoriesOutcome),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn untrack_directories(
@@ -318,11 +284,8 @@ async fn untrack_directories(
     request_body = doc::MediaTrackerFsTraversalParams,
     responses(
         (status = 200, description = "Operation succeeded.", body = doc::MediaTrackerFindUntrackedFilesOutcome),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn find_untracked_files(
@@ -332,23 +295,19 @@ async fn find_untracked_files(
     Path(collection_uid): Path<CollectionUid>,
     Json(request_body): Json<api::find_untracked_files::RequestBody>,
 ) -> Result<Json<api::find_untracked_files::ResponseBody>> {
-    let (progress_event_tx, watcher) = progress.watch(
-        Progress::FindingUntracked(Default::default()),
-        |event: &FindUntrackedProgressEvent| Progress::FindingUntracked(event.progress.clone()),
-    );
-    let response = spawn_blocking_read_task(&gatekeeper, move |mut connection| {
+    let progress = progress.start(Progress::FindingUntracked(Default::default()));
+    spawn_blocking_read_task(&gatekeeper, move |mut connection| {
         abort_flag.reset();
         api::find_untracked_files::handle_request(
             &mut connection,
             &collection_uid,
             request_body,
-            &mut |progress_event| {
-                progress_event_tx.send_replace(Some(progress_event));
+            &mut |event| {
+                progress.update(Progress::FindingUntracked(event.progress));
             },
             &abort_flag,
         )
     })
-    .await;
-    join_watcher(watcher).await;
-    response.map(Json)
+    .await
+    .map(Json)
 }

@@ -12,7 +12,7 @@
 //! of the corresponding types. The annotations reference these schemas through
 //! the marker types that are declared in this module.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use schemars::{
     JsonSchema,
@@ -20,7 +20,7 @@ use schemars::{
 };
 use serde_json::{Map, Value};
 use utoipa::{
-    IntoParams, OpenApi, PartialSchema, ToResponse, ToSchema,
+    IntoParams, IntoResponses, OpenApi, PartialSchema, ToResponse, ToSchema,
     openapi::{
         ContentBuilder, RefOr, Required, Response, ResponseBuilder,
         path::{Parameter, ParameterBuilder, ParameterIn},
@@ -190,6 +190,11 @@ macro_rules! query_params {
                 }
             }
         )+
+
+        #[cfg(test)]
+        fn assert_all_query_parameters_are_converted_losslessly() {
+            $(tests::assert_query_parameters_are_converted_losslessly::<$ty>();)+
+        }
     };
 }
 
@@ -250,6 +255,23 @@ error_responses! {
         `Content-Type: application/json` is missing.";
     UnprocessableEntity = "The request body is valid JSON but does not match the expected schema.";
     InternalServerError = "The server failed to process the request.";
+}
+
+/// The error responses of all operations with a JSON request body.
+pub(crate) struct JsonRequestErrors;
+
+impl IntoResponses for JsonRequestErrors {
+    fn responses() -> BTreeMap<String, RefOr<Response>> {
+        [
+            ("400", BadRequest::response().0),
+            ("415", UnsupportedMediaType::response().0),
+            ("422", UnprocessableEntity::response().0),
+            ("500", InternalServerError::response().0),
+        ]
+        .into_iter()
+        .map(|(status, name)| (status.to_owned(), Ref::from_response_name(name).into()))
+        .collect()
+    }
 }
 
 fn error_response(description: &str) -> Response {
@@ -467,18 +489,10 @@ fn non_nullable(mut schema: Value) -> Value {
 /// with the generated JSON schemas.
 pub(crate) fn finish_document(openapi: utoipa::openapi::OpenApi) -> Value {
     let mut document = serde_json::to_value(openapi).expect("OpenAPI document");
-    let schemas = document
+    document["components"]["schemas"]
         .as_object_mut()
-        .expect("OpenAPI document")
-        .entry("components")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .expect("components")
-        .entry("schemas")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .expect("schemas");
-    schemas.extend(generate_json_schema_components());
+        .expect("component schemas")
+        .extend(generate_json_schema_components());
     document
 }
 

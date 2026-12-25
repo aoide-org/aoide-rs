@@ -33,11 +33,8 @@ pub(super) fn router() -> OpenApiRouter<ApiState> {
     request_body(content = doc::Collection, description = "The new collection."),
     responses(
         (status = 201, description = "The newly created collection entity.", body = doc::CollectionEntity),
-        (status = 400, response = doc::BadRequest),
         (status = 409, response = doc::Conflict),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn create(
@@ -64,12 +61,9 @@ async fn create(
     request_body(content = doc::Collection, description = "The updated collection."),
     responses(
         (status = 200, description = "The updated collection entity.", body = doc::CollectionEntity),
-        (status = 400, response = doc::BadRequest),
         (status = 404, response = doc::NotFound),
         (status = 409, response = doc::Conflict),
-        (status = 415, response = doc::UnsupportedMediaType),
-        (status = 422, response = doc::UnprocessableEntity),
-        (status = 500, response = doc::InternalServerError),
+        doc::JsonRequestErrors,
     ),
 )]
 async fn update(

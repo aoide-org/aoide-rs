@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     num::{NonZeroU32, NonZeroU64},
-    time::Duration,
 };
 
 use aoide_storage_sqlite::connection::{
@@ -36,20 +35,6 @@ pub struct EndpointConfig {
 const ENDPOINT_PORT_EPHEMERAL: u16 = 0;
 
 impl EndpointConfig {
-    pub const fn new_v6() -> Self {
-        Self {
-            ip_addr: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
-            port: ENDPOINT_PORT_EPHEMERAL,
-        }
-    }
-
-    pub const fn new_v4() -> Self {
-        Self {
-            ip_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            port: ENDPOINT_PORT_EPHEMERAL,
-        }
-    }
-
     pub const fn socket_addr(self) -> SocketAddr {
         let Self { ip_addr, port } = self;
         SocketAddr::new(ip_addr, port)
@@ -58,7 +43,10 @@ impl EndpointConfig {
 
 impl Default for EndpointConfig {
     fn default() -> Self {
-        Self::new_v6()
+        Self {
+            ip_addr: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            port: ENDPOINT_PORT_EPHEMERAL,
+        }
     }
 }
 
@@ -68,17 +56,13 @@ pub struct DatabaseConfig {
     pub migrate_schema_on_startup: bool,
 }
 
-const DEFAULT_DATABASE_CONNECTION_POOL_SIZE: u32 = 8;
+const DEFAULT_DATABASE_CONNECTION_POOL_SIZE: NonZeroU32 = NonZeroU32::new(8).unwrap();
 
-const DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_READ: Duration = Duration::from_secs(10);
+const DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_READ_MILLIS: NonZeroU64 =
+    NonZeroU64::new(10_000).unwrap();
 
-const DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_WRITE: Duration = Duration::from_secs(30);
-
-fn non_zero_duration_as_millis(duration: Duration) -> NonZeroU64 {
-    let millis: u64 = duration.as_millis().try_into().unwrap();
-    debug_assert!(millis > 0);
-    millis.try_into().unwrap()
-}
+const DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_WRITE_MILLIS: NonZeroU64 =
+    NonZeroU64::new(30_000).unwrap();
 
 impl Default for DatabaseConfig {
     fn default() -> Self {
@@ -86,15 +70,12 @@ impl Default for DatabaseConfig {
             connection: DatabaseConnectionConfig {
                 storage: Storage::InMemory,
                 pool: DatabaseConnectionPoolConfig {
-                    max_size: NonZeroU32::new(DEFAULT_DATABASE_CONNECTION_POOL_SIZE)
-                        .expect("non-zero size"),
+                    max_size: DEFAULT_DATABASE_CONNECTION_POOL_SIZE,
                     gatekeeper: DatabaseConnectionGatekeeperConfig {
-                        acquire_read_timeout_millis: non_zero_duration_as_millis(
-                            DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_READ,
-                        ),
-                        acquire_write_timeout_millis: non_zero_duration_as_millis(
-                            DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_WRITE,
-                        ),
+                        acquire_read_timeout_millis:
+                            DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_READ_MILLIS,
+                        acquire_write_timeout_millis:
+                            DEFAULT_DATABASE_CONNECTION_TIMEOUT_ACQUIRE_WRITE_MILLIS,
                     },
                 },
             },
