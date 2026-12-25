@@ -145,7 +145,10 @@ fn main() {
             eframe::NativeOptions::default(),
             Box::new({
                 let launcher = Arc::clone(&launcher);
-                move |_creation_context| Ok(Box::new(launcher::ui::App::new(launcher, config)))
+                move |creation_context| {
+                    launcher::ui::close_on_shutdown_signal(creation_context.egui_ctx.clone());
+                    Ok(Box::new(launcher::ui::App::new(launcher, config)))
+                }
             }),
         ) {
             log::error!("Failed to run launcher UI: {err}");

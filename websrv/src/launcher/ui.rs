@@ -1,19 +1,11 @@
 // aoide.org - Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    ffi::OsStr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::JoinHandle,
-    time::Duration,
-};
+use std::{ffi::OsStr, sync::Arc, thread::JoinHandle, time::Duration};
 
 use aoide_storage_sqlite::connection::Storage as SqliteDatabaseStorage;
 use eframe::Frame;
-use egui::{Button, CentralPanel, Context, Panel, TextEdit, Ui, ViewportCommand};
+use egui::{Button, CentralPanel, Context, Panel, TextEdit, Ui, ViewportCommand, ViewportId};
 use parking_lot::Mutex;
 use rfd::FileDialog;
 
@@ -63,10 +55,33 @@ impl ConfigForm {
     }
 }
 
+/// Close the main window gracefully when receiving a shutdown signal.
+///
+/// The signals are received independently of the launched runtime, which
+/// only exists while the server is running.
+pub(crate) fn close_on_shutdown_signal(ctx: Context) {
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                log::error!("Failed to listen for shutdown signals: {err}");
+                return;
+            }
+        };
+        runtime.block_on(shutdown_signal());
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        // Ensure that the command is processed even if a concurrent
+        // repaint has just finished before the command was enqueued.
+        ctx.request_repaint();
+    });
+}
+
 #[derive(Debug)]
 pub(crate) struct App {
     launcher: Arc<LauncherMutex>,
-    exit_flag: Arc<AtomicBool>,
     last_config: Config,
     state: State,
     config_form: ConfigForm,
@@ -75,7 +90,6 @@ pub(crate) struct App {
 
 #[derive(Debug)]
 enum State {
-    Setup,
     Idle,
     Running {
         runtime_thread: JoinHandle<anyhow::Result<()>>,
@@ -88,9 +102,8 @@ impl App {
         let config_form = ConfigForm::from(&config);
         Self {
             launcher,
-            exit_flag: Arc::new(AtomicBool::new(false)),
             last_config: config,
-            state: State::Setup,
+            state: State::Idle,
             config_form,
             last_error: Arc::new(Mutex::new(None)),
         }
@@ -322,26 +335,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &Context, _frame: &mut Frame) {
-        if matches!(self.state, State::Setup) {
-            if let Some(rt_handle) = self.launcher.lock().runtime_handle() {
-                rt_handle.spawn({
-                    let ctx = ctx.clone();
-                    let exit_flag = Arc::clone(&self.exit_flag);
-                    async move {
-                        shutdown_signal().await;
-                        exit_flag.store(true, Ordering::Relaxed);
-                        ctx.request_repaint();
-                    }
-                });
-            }
-            // The transition from Setup to Idle must only occur once!
-            self.state = State::Idle;
-            ctx.request_repaint();
-        }
         self.resync_state_on_update(ctx);
-        if self.exit_flag.load(Ordering::Relaxed) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
