@@ -30,6 +30,7 @@ pub fn handle_request(
         pagination,
     } = decode_query_params(query_params)?;
     let params = uc::Params {
+        root_url: None,
         resolve_url_from_content_path,
         content_path_predicate: request_body.map(Into::into),
     };

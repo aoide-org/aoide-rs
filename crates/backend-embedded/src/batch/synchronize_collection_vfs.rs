@@ -13,7 +13,6 @@ use aoide_core::{
 };
 use aoide_core_api::{
     collection::LoadScope,
-    filter::StringPredicate,
     media::{SyncMode, tracker::DirTrackingStatus},
     track::find_unsynchronized::UnsynchronizedTrackEntity,
 };
@@ -345,13 +344,9 @@ where
     match unsynchronized_tracks {
         UnsynchronizedTracks::Skip => (),
         UnsynchronizedTracks::Find => {
-            // Content paths are relative to the root URL of the collection.
-            let content_path_predicate = outcome.scan_directories.as_ref().map(|outcome| {
-                StringPredicate::Prefix(outcome.root_path.as_str().to_owned().into())
-            });
             let params = aoide_core_api::track::find_unsynchronized::Params {
-                content_path_predicate,
-                resolve_url_from_content_path: None,
+                root_url,
+                ..Default::default()
             };
             outcome.find_unsynchronized_tracks = Some(
                 crate::track::find_unsynchronized(

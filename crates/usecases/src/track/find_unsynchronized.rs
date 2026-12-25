@@ -4,6 +4,7 @@
 use aoide_core::{CollectionUid, media::content::resolver::ContentPathResolver as _};
 use aoide_core_api::{
     Pagination,
+    filter::StringPredicate,
     track::find_unsynchronized::{Params, UnsynchronizedTrack, UnsynchronizedTrackEntity},
 };
 use aoide_repo::{
@@ -23,15 +24,23 @@ where
     Repo: CollectionRepo + TrackCollectionRepo,
 {
     let Params {
+        root_url,
         resolve_url_from_content_path,
         content_path_predicate,
     } = params;
+    let mut content_path_predicates = Vec::with_capacity(2);
+    if let Some(root_url) = &root_url {
+        let context = RepoContext::resolve(repo, collection_uid, Some(root_url))?;
+        let content_path_prefix = context.content_path_prefix(Some(root_url)).to_owned();
+        content_path_predicates.push(StringPredicate::Prefix(content_path_prefix.into()));
+    }
+    content_path_predicates.extend(content_path_predicate);
     let (collection_id, resolver) = RepoContext::resolve_content_url_resolver(
         repo,
         collection_uid,
         resolve_url_from_content_path.as_ref(),
     )?;
-    repo.find_unsynchronized_tracks(collection_id, pagination, content_path_predicate)?
+    repo.find_unsynchronized_tracks(collection_id, pagination, &content_path_predicates)?
         .into_iter()
         .map(|(entity_header, _record_id, record_trail)| {
             let RecordTrail {

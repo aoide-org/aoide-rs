@@ -1016,7 +1016,7 @@ impl CollectionRepo for crate::Connection<'_> {
         &mut self,
         collection_id: CollectionId,
         pagination: &Pagination,
-        content_path_predicate: Option<StringPredicate<'_>>,
+        content_path_predicates: &[StringPredicate<'_>],
     ) -> RepoResult<Vec<(TrackHeader, RecordHeader, RecordTrail)>> {
         let mut query = collection::table
             .inner_join(media_source::table.inner_join(track::table))
@@ -1031,11 +1031,11 @@ impl CollectionRepo for crate::Connection<'_> {
             // Pagination requires a total order.
             .order_by(track::row_id)
             .into_boxed();
-        if let Some(content_path_predicate) = content_path_predicate {
+        for content_path_predicate in content_path_predicates {
             let media_source_id_subselect =
                 select_media_source_id_filtered_by_content_path_predicate(
                     collection_id,
-                    &content_path_predicate,
+                    content_path_predicate,
                 );
             // The optimizer will hopefully be able to inline this subselect that
             // allows to reuse the filtered select statement!

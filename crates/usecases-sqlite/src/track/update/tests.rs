@@ -31,7 +31,7 @@ use aoide_core::{
     util::color::{Color, RgbColor},
     util::url::BaseUrl,
 };
-use aoide_core_api::media::SyncMode;
+use aoide_core_api::{filter::StringPredicate, media::SyncMode};
 use aoide_media_file::io::{export::ExportTrackConfig, import::ImportTrackConfig};
 use aoide_repo::track::ReplaceMode;
 use aoide_repo_sqlite::{DbConnection, initialize_database, run_migrations};
@@ -703,6 +703,66 @@ fn find_unsynchronized_tracks_only_in_the_given_collection() -> anyhow::Result<(
     assert_eq!(1, unsynchronized.len());
     assert_eq!(entity.hdr, unsynchronized[0].hdr);
     assert!(find_unsynchronized(&other_collection_uid)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn find_unsynchronized_tracks_only_within_the_given_root_url() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    let sub_dir = fixture.root_dir.path().join("sub");
+    std::fs::create_dir(&sub_dir)?;
+    std::fs::copy(ASSET_FILE_PATH, sub_dir.join(FILE_NAME))?;
+    fixture.scan_and_import_files()?;
+    for entity in fixture.load_all_tracks()? {
+        fixture.save_track(&entity, edit_track(&entity.body.track))?;
+    }
+    let sub_url = BaseUrl::new(
+        Url::from_directory_path(&sub_dir).map_err(|()| anyhow!("invalid sub directory"))?,
+    );
+
+    let mut find_unsynchronized = |root_url, content_path_predicate| {
+        crate::track::find_unsynchronized::find_unsynchronized(
+            &mut fixture.connection,
+            &fixture.collection_uid,
+            aoide_core_api::track::find_unsynchronized::Params {
+                root_url,
+                content_path_predicate,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .map(|tracks| {
+            tracks
+                .into_iter()
+                .map(|track| track.raw.body.content_link.path.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let sub_path = format!("sub/{FILE_NAME}");
+    assert_eq!(2, find_unsynchronized(None, None)?.len());
+    assert_eq!(
+        vec![sub_path.clone()],
+        find_unsynchronized(Some(sub_url.clone()), None)?
+    );
+    // Both restrictions apply.
+    assert_eq!(
+        vec![sub_path],
+        find_unsynchronized(
+            Some(sub_url.clone()),
+            Some(StringPredicate::EndsWith(FILE_NAME.into()))
+        )?
+    );
+    assert_eq!(
+        Vec::<String>::new(),
+        find_unsynchronized(
+            Some(sub_url),
+            Some(StringPredicate::Equals(FILE_NAME.into()))
+        )?
+    );
+    assert!(matches!(
+        find_unsynchronized(Some(other_root_url()?), None),
+        Err(crate::Error::Input(_))
+    ));
     Ok(())
 }
 

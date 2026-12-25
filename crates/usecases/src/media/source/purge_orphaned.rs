@@ -23,22 +23,16 @@ where
     Repo: CollectionRepo + MediaSourceCollectionRepo,
 {
     let Params { root_url } = params;
-    let RepoContext {
-        collection_id,
-        resolver,
-        ..
-    } = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
-    // An empty prefix matches all media sources.
-    let root_path_prefix = resolver
-        .as_ref()
-        .map(|resolver| resolver.root_path().as_str())
-        .or_else(|| root_url.as_ref().map(|root_url| root_url.as_str()))
-        .unwrap_or_default();
+    let context = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
+    let content_path_prefix = context.content_path_prefix(root_url.as_ref());
     let purged = repo.purge_orphaned_media_sources_by_content_path_predicate(
-        collection_id,
-        StringPredicate::Prefix(root_path_prefix.into()),
+        context.collection_id,
+        StringPredicate::Prefix(content_path_prefix.into()),
     )?;
-    let (root_url, root_path) = resolver.map(RemappingVfsResolver::dismantle).unzip();
+    let (root_url, root_path) = context
+        .resolver
+        .map(RemappingVfsResolver::dismantle)
+        .unzip();
     Ok(Outcome {
         root_url,
         root_path,

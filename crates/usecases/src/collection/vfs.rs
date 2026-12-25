@@ -63,6 +63,19 @@ impl RepoContext {
         Self::load_from_repo(repo, uid, root_url, None)
     }
 
+    /// Common prefix of all content paths in the subtree at `root_url`.
+    ///
+    /// Expects the same `root_url` that has been passed to [`Self::resolve()`].
+    /// An empty prefix matches all content paths.
+    #[must_use]
+    pub fn content_path_prefix<'a>(&'a self, root_url: Option<&'a BaseUrl>) -> &'a str {
+        self.resolver
+            .as_ref()
+            .map(|resolver| resolver.root_path().as_str())
+            .or_else(|| root_url.map(|root_url| root_url.as_str()))
+            .unwrap_or_default()
+    }
+
     /// Resolve the collection, optionally with a different root URL.
     pub fn resolve_override(
         repo: &mut impl EntityRepo,

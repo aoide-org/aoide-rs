@@ -179,11 +179,14 @@ pub trait CollectionRepo {
         content_path_predicate: StringPredicate<'_>,
     ) -> RepoResult<usize>;
 
+    /// Find tracks that are not synchronized with their media source.
+    ///
+    /// The content path must match all of the given predicates.
     fn find_unsynchronized_tracks(
         &mut self,
         collection_id: CollectionId,
         pagination: &Pagination,
-        content_path_predicate: Option<StringPredicate<'_>>,
+        content_path_predicates: &[StringPredicate<'_>],
     ) -> RepoResult<Vec<(EntityHeader, RecordHeader, RecordTrail)>>;
 }
 
