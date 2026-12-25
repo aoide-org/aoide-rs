@@ -40,6 +40,14 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
 
+      # Required by clippy and cargo-doc for building the file collection app
+      # with audio playback (rodio -> cpal -> alsa-sys).
+      - name: Install ALSA development files
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get -y install
+          libasound2-dev
+
       # Checkout the repository before the remaining steps that depend on it.
       # All preceding steps are independent of the repository contents.
       - name: Check out repository
