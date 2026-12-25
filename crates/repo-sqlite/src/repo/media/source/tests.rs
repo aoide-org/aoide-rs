@@ -509,3 +509,78 @@ fn insert_and_update_media_source_with_channel_flags() -> anyhow::Result<()> {
     assert_eq!(source, db.load_media_source(id)?.1);
     Ok(())
 }
+
+#[test]
+fn filter_and_relocate_by_non_ascii_content_path_prefix() -> anyhow::Result<()> {
+    let mut db = establish_connection()?;
+    let mut db = crate::Connection::new(&mut db);
+    let fixture = Fixture::new(&mut db)?;
+    let collection_id = fixture.collection_id;
+
+    let mut insert = |path| {
+        db.insert_media_source(
+            collection_id,
+            UtcDateTimeMs::now(),
+            &new_media_source(path, None),
+        )
+        .map(|header| header.id)
+    };
+    let id = insert("Müsli/Ä/file.mp3")?;
+    // Must not be matched
+    for path in ["Musli/A/file.mp3", "Müsli/Ä", "Müsli/Å/file.mp3"] {
+        insert(path)?;
+    }
+
+    let old_path_prefix = ContentPath::from("Müsli/Ä/");
+    let new_path_prefix = ContentPath::from("日本/");
+    assert_eq!(
+        vec![id],
+        fixture.resolve_record_ids_by_content_path_predicate(
+            &mut db,
+            StringPredicate::Prefix(old_path_prefix.to_borrowed().into())
+        )?
+    );
+    assert_eq!(
+        1,
+        db.relocate_media_sources_by_content_path_prefix(
+            collection_id,
+            UtcDateTimeMs::now(),
+            &old_path_prefix,
+            &new_path_prefix
+        )?
+    );
+    assert_eq!(
+        "日本/file.mp3",
+        db.load_media_source(id)?.1.content.link.path.as_str()
+    );
+    Ok(())
+}
+
+#[derive(QueryableByName)]
+struct QueryPlan {
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    detail: String,
+}
+
+#[test]
+fn filter_by_content_path_prefix_uses_index() -> anyhow::Result<()> {
+    let mut db = establish_connection()?;
+    let query = select_row_id_filtered_by_content_path_predicate(
+        CollectionId::new(1),
+        &StringPredicate::Prefix("it's/".into()),
+    );
+    let sql = format!(
+        "EXPLAIN QUERY PLAN {}",
+        diesel::debug_query::<crate::DbBackend, _>(&query)
+    );
+    let query_plan = diesel::sql_query(sql)
+        .bind::<diesel::sql_types::BigInt, _>(1)
+        .load::<QueryPlan>(&mut db)?;
+    assert_eq!(1, query_plan.len());
+    let detail = &query_plan[0].detail;
+    assert!(
+        detail.contains("(collection_id=? AND content_link_path>? AND content_link_path<?)"),
+        "{detail}"
+    );
+    Ok(())
+}

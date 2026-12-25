@@ -34,7 +34,7 @@ use crate::{
     util::{
         apply_pagination,
         entity::{decode_entity_revision, decode_record_header, encode_entity_uid},
-        sql_column_is_prefix_of, sql_column_substr_prefix_eq,
+        sql_column_is_prefix_of, sql_column_starts_with,
     },
 };
 
@@ -201,12 +201,9 @@ impl EntityRepo for Connection<'_> {
             Some(MediaSourceRootUrlFilter::NotEqual(root_url)) => {
                 target.filter(collection::media_source_root_url.ne(root_url.as_str()))
             }
-            Some(MediaSourceRootUrlFilter::Prefix(prefix_url)) => {
-                target.filter(sql_column_substr_prefix_eq(
-                    "collection.media_source_root_url",
-                    prefix_url.as_str(),
-                ))
-            }
+            Some(MediaSourceRootUrlFilter::Prefix(prefix_url)) => target.filter(
+                sql_column_starts_with("collection.media_source_root_url", prefix_url.as_str()),
+            ),
             Some(MediaSourceRootUrlFilter::PrefixOf(prefix_of_url)) => target.filter(
                 sql_column_is_prefix_of("collection.media_source_root_url", prefix_of_url.as_str()),
             ),

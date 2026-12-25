@@ -107,7 +107,7 @@ macro_rules! filter_string_column {
             }
             $crate::util::StringCmpOp::Prefix(prefix) => {
                 debug_assert!($dir, "prefix predicates cannot be negated");
-                $query.filter($crate::util::sql_column_substr_prefix_eq(
+                $query.filter($crate::util::sql_column_starts_with(
                     concat!(stringify!($table), ".", stringify!($column)),
                     &prefix,
                 ))
@@ -230,15 +230,38 @@ pub(crate) fn escape_like_contains(arg: &str) -> String {
     .concat()
 }
 
-pub(crate) fn sql_column_substr_prefix_eq(
-    column: &str,
-    prefix: &str,
-) -> SqlLiteral<sql_types::Bool> {
-    let prefix_len = prefix.len();
-    let prefix_escaped = escape_single_quotes(prefix);
-    diesel::dsl::sql(&format!(
-        "substr({column},1,{prefix_len})='{prefix_escaped}'"
-    ))
+/// Returns the smallest string that is greater than all strings with the given prefix.
+///
+/// Returns `None` if no such string exists, e.g. for an empty prefix.
+fn prefix_successor(prefix: &str) -> Option<String> {
+    let mut chars = prefix.chars();
+    while let Some(last) = chars.next_back() {
+        // Ranges of `char` skip the gap of surrogate code points.
+        if let Some(next) = (last..=char::MAX).nth(1) {
+            let mut successor = chars.as_str().to_owned();
+            successor.push(next);
+            return Some(successor);
+        }
+    }
+    None
+}
+
+/// Matches all non-NULL column values that start with the given prefix.
+///
+/// The comparison is case-sensitive.
+///
+/// Expressed as a range instead of using `substr()` to enable index lookups.
+/// Requires that the column has the default collation `BINARY` that compares
+/// the UTF-8 bytes, i.e. strings are ordered by their code points.
+pub(crate) fn sql_column_starts_with(column: &str, prefix: &str) -> SqlLiteral<sql_types::Bool> {
+    let lower_bound = escape_single_quotes(prefix);
+    let sql = if let Some(successor) = prefix_successor(prefix) {
+        let upper_bound = escape_single_quotes(&successor);
+        format!("({column}>='{lower_bound}' AND {column}<'{upper_bound}')")
+    } else {
+        format!("{column}>='{lower_bound}'")
+    };
+    diesel::dsl::sql(&sql)
 }
 
 /// Matches all non-NULL column values that are a prefix of the given string.
@@ -267,5 +290,16 @@ mod tests {
             LIKE_PLACEHOLDER_CHARACTER_REPLACEMENT,
             [LIKE_ESCAPE_CHARACTER_STR, LIKE_PLACEHOLDER_CHARACTER_STR].concat(),
         );
+    }
+
+    #[test]
+    fn prefix_successors() {
+        assert_eq!(None, prefix_successor(""));
+        assert_eq!(None, prefix_successor("\u{10ffff}"));
+        assert_eq!(Some("b"), prefix_successor("a\u{10ffff}").as_deref());
+        assert_eq!(Some("a0"), prefix_successor("a/").as_deref());
+        assert_eq!(Some("aÅ"), prefix_successor("aÄ").as_deref());
+        assert_eq!(Some("\u{80}"), prefix_successor("\u{7f}").as_deref());
+        assert_eq!(Some("\u{e000}"), prefix_successor("\u{d7ff}").as_deref());
     }
 }

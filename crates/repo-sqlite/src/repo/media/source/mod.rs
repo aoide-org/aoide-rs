@@ -21,7 +21,7 @@ use crate::{
         track::schema::*,
     },
     ensure_single_row_affected, repo_error,
-    util::{escape_single_quotes, sql_column_substr_prefix_eq},
+    util::{escape_single_quotes, sql_column_starts_with},
 };
 
 impl Repo for Connection<'_> {
@@ -87,7 +87,7 @@ impl CollectionRepo for Connection<'_> {
     ) -> RepoResult<usize> {
         let target = media_source::table
             .filter(media_source::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
+            .filter(sql_column_starts_with(
                 "content_link_path",
                 old_content_path_prefix.as_ref(),
             ));
@@ -97,7 +97,8 @@ impl CollectionRepo for Connection<'_> {
                 media_source::content_link_path.eq(diesel::dsl::sql(&format!(
                     "'{escaped}' || substr(content_link_path,{len})",
                     escaped = escape_single_quotes(new_content_path_prefix.as_ref()),
-                    len = old_content_path_prefix.len() + 1
+                    // substr() counts characters, not bytes
+                    len = old_content_path_prefix.as_str().chars().count() + 1
                 ))),
             ))
             .execute(self.as_mut())

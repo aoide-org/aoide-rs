@@ -45,7 +45,7 @@ use crate::{
     util::{
         LIKE_ESCAPE_CHARACTER, LIKE_WILDCARD_CHARACTER, decompose_string_predicate,
         entity::encode_entity_uid, escape_like_matches, filter_string_column,
-        sql_column_substr_prefix_eq,
+        sql_column_starts_with,
     },
 };
 
@@ -431,7 +431,7 @@ fn select_track_ids_matching_tag_filter(
             FacetsFilter::Prefix(prefix) => {
                 let prefix = prefix.as_str();
                 if !prefix.is_empty() {
-                    let sql_prefix_filter = sql_column_substr_prefix_eq("track_tag.facet", prefix);
+                    let sql_prefix_filter = sql_column_starts_with("track_tag.facet", prefix);
                     select = select.filter(sql_prefix_filter);
                 }
             }

@@ -22,7 +22,7 @@ use crate::{
         },
     },
     repo_error,
-    util::{apply_pagination, sql_column_substr_prefix_eq},
+    util::{apply_pagination, sql_column_starts_with},
 };
 
 /// Maximum number of tracked sources that are inserted with a single statement.
@@ -41,10 +41,7 @@ impl Repo for Connection<'_> {
     ) -> RepoResult<usize> {
         let target = media_tracker_directory::table
             .filter(media_tracker_directory::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
-                "content_path",
-                path_prefix.as_str(),
-            ));
+            .filter(sql_column_starts_with("content_path", path_prefix.as_str()));
         let mut query = diesel::update(target)
             .set((
                 media_tracker_directory::row_updated_ms.eq(updated_at.unix_timestamp_millis()),
@@ -66,10 +63,7 @@ impl Repo for Connection<'_> {
     ) -> RepoResult<usize> {
         let target = media_tracker_directory::table
             .filter(media_tracker_directory::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
-                "content_path",
-                path_prefix.as_str(),
-            ));
+            .filter(sql_column_starts_with("content_path", path_prefix.as_str()));
         let subselect = target.clone().select(media_tracker_directory::row_id);
         if let Some(status) = status {
             // Filter by status
@@ -249,10 +243,7 @@ impl Repo for Connection<'_> {
             .group_by(media_tracker_directory::status)
             .select((media_tracker_directory::status, diesel::dsl::count_star()))
             .filter(media_tracker_directory::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
-                "content_path",
-                path_prefix.as_str(),
-            ));
+            .filter(sql_column_starts_with("content_path", path_prefix.as_str()));
         let rows = query
             .load_iter::<(i16, i64), _>(self.as_mut())
             .map_err(repo_error)?;
@@ -303,10 +294,7 @@ impl Repo for Connection<'_> {
                 diesel::dsl::count_star(),
             ))
             .filter(media_tracker_directory::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
-                "content_path",
-                path_prefix.as_str(),
-            ))
+            .filter(sql_column_starts_with("content_path", path_prefix.as_str()))
             .into_boxed();
 
         // Filtering
@@ -363,10 +351,7 @@ impl Repo for Connection<'_> {
     ) -> RepoResult<Vec<TrackedDirectory>> {
         let mut query = media_tracker_directory::table
             .filter(media_tracker_directory::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
-                "content_path",
-                path_prefix.as_str(),
-            ))
+            .filter(sql_column_starts_with("content_path", path_prefix.as_str()))
             // Status is pending
             .filter(
                 media_tracker_directory::status
@@ -426,7 +411,7 @@ impl Repo for Connection<'_> {
         let query = media_source::table
             .select(media_source::row_id)
             .filter(media_source::collection_id.eq(RowId::from(collection_id)))
-            .filter(sql_column_substr_prefix_eq(
+            .filter(sql_column_starts_with(
                 "media_source.content_link_path",
                 path_prefix.as_str(),
             ))
