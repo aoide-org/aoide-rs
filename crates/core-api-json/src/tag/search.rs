@@ -4,7 +4,7 @@
 use aoide_core_json::tag::FacetKey;
 
 use crate::{
-    filter::{FilterModifier, NumericPredicate, StringPredicate},
+    filter::{NumericPredicate, StringPredicate},
     prelude::*,
 };
 
@@ -66,10 +66,6 @@ impl From<_inner::FacetsFilter> for FacetsFilter {
     schemars(rename = "TagFilter")
 )]
 pub struct Filter {
-    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modifier: Option<FilterModifier>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facets: Option<FacetsFilter>,
 
@@ -78,6 +74,22 @@ pub struct Filter {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<NumericPredicate>,
+}
+
+#[cfg(feature = "backend")]
+impl From<Filter> for _inner::Filter {
+    fn from(from: Filter) -> Self {
+        let Filter {
+            facets,
+            label,
+            score,
+        } = from;
+        Self {
+            facets: facets.map(Into::into),
+            label: label.map(Into::into),
+            score: score.map(Into::into),
+        }
+    }
 }
 
 #[cfg(feature = "frontend")]
@@ -89,7 +101,6 @@ impl From<_inner::Filter> for Filter {
             score,
         } = from;
         Self {
-            modifier: None,
             facets: facets.map(Into::into),
             label: label.map(Into::into),
             score: score.map(Into::into),

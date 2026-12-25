@@ -9,16 +9,6 @@ mod _inner {
     pub(super) use crate::_inner::filter::*;
 }
 
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(feature = "frontend", derive(Serialize))]
-#[cfg_attr(feature = "backend", derive(Deserialize))]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub enum FilterModifier {
-    /// Negates the filter.
-    Complement,
-}
-
 /// Predicates for matching strings
 #[derive(Debug)]
 #[cfg_attr(feature = "frontend", derive(Serialize))]
@@ -116,10 +106,6 @@ impl WithTokensQueryParams {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct StringFilter {
-    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modifier: Option<FilterModifier>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<StringPredicate>,
 }

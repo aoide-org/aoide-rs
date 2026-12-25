@@ -22,7 +22,7 @@ use url::Url;
 use crate::Pagination;
 use crate::{
     SortDirection,
-    filter::{FilterModifier, ScalarFieldFilter, StringFilter},
+    filter::{ScalarFieldFilter, StringFilter},
     tag::search::Filter as TagFilter,
 };
 
@@ -488,12 +488,8 @@ impl From<_inner::Scope> for Scope {
 #[cfg_attr(feature = "frontend", derive(Serialize))]
 #[cfg_attr(feature = "backend", derive(Deserialize))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActorPhraseFilter {
-    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modifier: Option<FilterModifier>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
 
@@ -513,22 +509,20 @@ pub struct ActorPhraseFilter {
 }
 
 #[cfg(feature = "backend")]
-impl From<ActorPhraseFilter> for _inner::Filter {
+impl From<ActorPhraseFilter> for _inner::ActorPhraseFilter {
     fn from(from: ActorPhraseFilter) -> Self {
         let ActorPhraseFilter {
-            modifier,
             scope,
             roles,
             kinds,
             name_terms,
         } = from;
-        let filter = Self::ActorPhrase(_inner::ActorPhraseFilter {
+        Self {
             scope: scope.map(Into::into),
             roles: roles.into_iter().map(Into::into).collect(),
             kinds: kinds.into_iter().map(Into::into).collect(),
             name_terms,
-        });
-        apply_filter_modifier(filter, modifier)
+        }
     }
 }
 
@@ -542,7 +536,6 @@ impl From<_inner::ActorPhraseFilter> for ActorPhraseFilter {
             name_terms,
         } = from;
         Self {
-            modifier: None,
             scope: scope.map(Into::into),
             roles: roles.into_iter().map(Into::into).collect(),
             kinds: kinds.into_iter().map(Into::into).collect(),
@@ -555,12 +548,8 @@ impl From<_inner::ActorPhraseFilter> for ActorPhraseFilter {
 #[cfg_attr(feature = "frontend", derive(Serialize))]
 #[cfg_attr(feature = "backend", derive(Deserialize))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TitlePhraseFilter {
-    /// Deprecated: Only accepted for backward compatibility. Wrap the filter into *not* instead.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modifier: Option<FilterModifier>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
 
@@ -576,20 +565,18 @@ pub struct TitlePhraseFilter {
 }
 
 #[cfg(feature = "backend")]
-impl From<TitlePhraseFilter> for _inner::Filter {
+impl From<TitlePhraseFilter> for _inner::TitlePhraseFilter {
     fn from(from: TitlePhraseFilter) -> Self {
         let TitlePhraseFilter {
-            modifier,
             scope,
             kinds,
             name_terms,
         } = from;
-        let filter = Self::TitlePhrase(_inner::TitlePhraseFilter {
+        Self {
             scope: scope.map(Into::into),
             kinds: kinds.into_iter().map(Into::into).collect(),
             name_terms,
-        });
-        apply_filter_modifier(filter, modifier)
+        }
     }
 }
 
@@ -602,7 +589,6 @@ impl From<_inner::TitlePhraseFilter> for TitlePhraseFilter {
             name_terms,
         } = from;
         Self {
-            modifier: None,
             scope: scope.map(Into::into),
             kinds: kinds.into_iter().map(Into::into).collect(),
             name_terms,
@@ -635,46 +621,6 @@ pub enum Filter {
     Not(Box<Filter>),
 }
 
-/// Replaces the deprecated modifier with a generic negation.
-#[cfg(feature = "backend")]
-fn apply_filter_modifier(
-    filter: _inner::Filter,
-    modifier: Option<FilterModifier>,
-) -> _inner::Filter {
-    match modifier {
-        None => filter,
-        Some(FilterModifier::Complement) => _inner::Filter::Not(Box::new(filter)),
-    }
-}
-
-#[cfg(feature = "backend")]
-impl From<TagFilter> for _inner::Filter {
-    fn from(from: TagFilter) -> Self {
-        let TagFilter {
-            modifier,
-            facets,
-            label,
-            score,
-        } = from;
-        let filter = Self::Tag(aoide_core_api::tag::search::Filter {
-            facets: facets.map(Into::into),
-            label: label.map(Into::into),
-            score: score.map(Into::into),
-        });
-        apply_filter_modifier(filter, modifier)
-    }
-}
-
-#[cfg(feature = "backend")]
-impl From<StringFilter> for _inner::Filter {
-    /// Filter by cue label.
-    fn from(from: StringFilter) -> Self {
-        let StringFilter { modifier, value } = from;
-        let filter = Self::CueLabel(value.map(Into::into));
-        apply_filter_modifier(filter, modifier)
-    }
-}
-
 #[cfg(feature = "backend")]
 impl From<Filter> for _inner::Filter {
     fn from(from: Filter) -> Self {
@@ -682,13 +628,13 @@ impl From<Filter> for _inner::Filter {
         use aoide_core::EntityUidTyped;
         match from {
             From::Phrase(from) => Self::Phrase(from.into()),
-            From::ActorPhrase(from) => from.into(),
-            From::TitlePhrase(from) => from.into(),
+            From::ActorPhrase(from) => Self::ActorPhrase(from.into()),
+            From::TitlePhrase(from) => Self::TitlePhrase(from.into()),
             From::Numeric(from) => Self::Numeric(from.into()),
             From::DateTime(from) => Self::DateTime(from.into()),
             From::Condition(from) => Self::Condition(from.into()),
-            From::Tag(from) => from.into(),
-            From::CueLabel(from) => from.into(),
+            From::Tag(from) => Self::Tag(from.into()),
+            From::CueLabel(StringFilter { value }) => Self::CueLabel(value.map(Into::into)),
             From::AnyTrackUid(from) => {
                 Self::AnyTrackUid(from.into_iter().map(EntityUidTyped::from_untyped).collect())
             }
@@ -715,7 +661,6 @@ impl From<_inner::Filter> for Filter {
             From::Condition(from) => Self::Condition(from.into()),
             From::Tag(from) => Self::Tag(from.into()),
             From::CueLabel(value) => Self::CueLabel(StringFilter {
-                modifier: None,
                 value: value.map(Into::into),
             }),
             From::AnyTrackUid(from) => {
@@ -869,37 +814,12 @@ mod tests {
 
     #[cfg(feature = "backend")]
     #[test]
-    fn deserialize_deprecated_filter_modifier_as_negation() {
-        for (name, filter) in [
-            ("tag", r#""facets":{"anyOf":["gnre"]}"#),
-            ("actorPhrase", r#""nameTerms":["a"]"#),
-            ("titlePhrase", r#""nameTerms":["a"]"#),
-            ("cueLabel", r#""value":{"equals":"a"}"#),
-        ] {
-            let parse = |json: &str| -> super::_inner::Filter {
-                serde_json::from_str::<super::Filter>(json).unwrap().into()
-            };
-            let plain = parse(&format!(r#"{{"{name}":{{{filter}}}}}"#));
-            let deprecated = parse(&format!(
-                r#"{{"{name}":{{"modifier":"complement",{filter}}}}}"#
-            ));
-            let negated = parse(&format!(r#"{{"not":{{"{name}":{{{filter}}}}}}}"#));
-            assert_eq!(super::_inner::Filter::Not(Box::new(plain)), negated);
-            assert_eq!(negated, deprecated);
+    fn reject_unknown_filter_properties() {
+        // Ignoring unknown properties could silently change the results.
+        for name in ["tag", "actorPhrase", "titlePhrase", "cueLabel"] {
+            let parse = |json: &str| serde_json::from_str::<super::Filter>(json);
+            assert!(parse(&format!(r#"{{"{name}":{{}}}}"#)).is_ok());
+            assert!(parse(&format!(r#"{{"{name}":{{"modifier":"complement"}}}}"#)).is_err());
         }
-    }
-
-    #[cfg(all(feature = "backend", feature = "frontend"))]
-    #[test]
-    fn serialize_deprecated_filter_modifier_as_negation() {
-        let filter = serde_json::from_str::<super::Filter>(
-            r#"{"cueLabel":{"modifier":"complement","value":{"equals":"a"}}}"#,
-        )
-        .unwrap();
-        let filter = super::Filter::from(super::_inner::Filter::from(filter));
-        assert_eq!(
-            r#"{"not":{"cueLabel":{"value":{"equals":"a"}}}}"#,
-            serde_json::to_string(&filter).unwrap()
-        );
     }
 }
