@@ -264,7 +264,8 @@ fn tracks_are_queued_in_the_order_of_selection() {
     let track_list = ["first", "second", "third", "without file"].map(|title| {
         let mut item = new_track_list_item(&ctx, title);
         if title != "without file" {
-            item.content_url = Some("file:///music/track.flac".parse().unwrap());
+            // On Windows only URLs with a drive letter can be converted into a file path.
+            item.content_url = Some("file:///C:/music/track.flac".parse().unwrap());
         }
         item
     });
