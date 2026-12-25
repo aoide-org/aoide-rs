@@ -42,8 +42,9 @@ impl RepoContext {
                 root_url: canonical_root_url,
                 excluded_paths: _,
             }) => Some(
+                // Only fails if the given `root_url` is invalid.
                 RemappingVfsResolver::new(canonical_root_url, root_url, override_root_url)
-                    .map_err(Error::Other)?,
+                    .map_err(Error::Input)?,
             ),
         };
         Ok(Self {

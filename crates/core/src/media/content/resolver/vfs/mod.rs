@@ -182,6 +182,9 @@ pub struct RemappingVfsResolver {
 }
 
 impl RemappingVfsResolver {
+    /// Create a new resolver.
+    ///
+    /// Fails if `root_url` is not located within `canonical_root_url`.
     pub fn new(
         canonical_root_url: BaseUrl,
         root_url: Option<&BaseUrl>,
@@ -191,7 +194,6 @@ impl RemappingVfsResolver {
         let root_path = root_url
             .map(|root_url| resolve_path_prefix_from_base_url(&canonical_path_resolver, root_url))
             .transpose()?
-            .flatten()
             .unwrap_or_default();
         let path_resolver =
             override_root_url.map_or(canonical_path_resolver, VfsResolver::with_root_url);
@@ -285,10 +287,11 @@ impl ContentPathResolver for RemappingVfsResolver {
 fn resolve_path_prefix_from_base_url(
     content_path_resolver: &impl ContentPathResolver,
     url_path_prefix: &BaseUrl,
-) -> anyhow::Result<Option<ContentPath<'static>>> {
+) -> anyhow::Result<ContentPath<'static>> {
     content_path_resolver
         .resolve_path_from_url(url_path_prefix)
-        .map_err(|err| anyhow!("Invalid URL path prefix: {err}"))
+        .map_err(|err| anyhow!("Invalid URL path prefix: {err}"))?
+        .ok_or_else(|| anyhow!("URL outside of the root directory: {url_path_prefix}"))
 }
 
 ///////////////////////////////////////////////////////////////////////

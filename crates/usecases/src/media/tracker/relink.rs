@@ -46,7 +46,11 @@ fn relink_moved_track_by_content_link_path<Repo>(
     new_content_link_path: &ContentPath<'_>,
 ) -> RepoResult<()>
 where
-    Repo: TrackRepo + TrackCollectionRepo + MediaSourceRepo + MediaSourceCollectionRepo,
+    Repo: TrackRepo
+        + TrackCollectionRepo
+        + MediaSourceRepo
+        + MediaSourceCollectionRepo
+        + MediaTrackerRepo,
 {
     let (old_source_id, old_header, old_entity) =
         repo.load_track_entity_by_media_source_content_path(collection_id, old_content_link_path)?;
@@ -60,7 +64,10 @@ where
         },
         ..new_entity.raw.body.track
     };
-    // Relink the sources in the media tracker
+    // Relink the sources in the media tracker before the new source is
+    // purged. Otherwise the old source would remain untracked.
+    let relinked = repo.media_tracker_relink_source(old_source_id, new_source_id)?;
+    debug_assert!(relinked);
     repo.purge_media_source(new_source_id)?;
     // Purging the media source must also recursively purge
     // the associated track!

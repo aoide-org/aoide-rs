@@ -1021,12 +1021,15 @@ impl CollectionRepo for crate::Connection<'_> {
         let mut query = collection::table
             .inner_join(media_source::table.inner_join(track::table))
             .select(RECORD_TRAIL_COLUMNS)
+            .filter(media_source::collection_id.eq(RowId::from(collection_id)))
             .filter(
                 media_source::content_link_rev
                     .is_null()
                     .or(track::last_synchronized_rev.is_null())
                     .or(track::last_synchronized_rev.ne(track::entity_rev.nullable())),
             )
+            // Pagination requires a total order.
+            .order_by(track::row_id)
             .into_boxed();
         if let Some(content_path_predicate) = content_path_predicate {
             let media_source_id_subselect =

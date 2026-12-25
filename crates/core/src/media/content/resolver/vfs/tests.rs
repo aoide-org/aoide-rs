@@ -250,3 +250,27 @@ fn remap_content_path_to_file_path() {
         Url::from_file_path(vfs_sub_override.build_file_path(&CONTENT_PATH)).unwrap()
     );
 }
+
+#[test]
+fn reject_root_url_outside_of_canonical_root_url() {
+    #[cfg(not(target_family = "windows"))]
+    const URL_PREFIX: &str = "file:///";
+    #[cfg(target_family = "windows")]
+    const URL_PREFIX: &str = "file:///C:/";
+
+    let new_resolver = |root_path: &str| {
+        RemappingVfsResolver::new(
+            format!("{URL_PREFIX}music/").parse().unwrap(),
+            Some(&format!("{URL_PREFIX}{root_path}").parse().unwrap()),
+            None,
+        )
+    };
+    assert!(new_resolver("music/").unwrap().root_path().is_empty());
+    assert_eq!(
+        &ContentPath::from("sub/"),
+        new_resolver("music/sub/").unwrap().root_path()
+    );
+    assert!(new_resolver("other/").is_err());
+    // Parent directory
+    assert!(new_resolver("").is_err());
+}

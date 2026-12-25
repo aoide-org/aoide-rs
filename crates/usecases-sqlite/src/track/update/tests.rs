@@ -83,6 +83,71 @@ impl Fixture {
         })
     }
 
+    /// An empty collection in another, non-existent directory.
+    fn create_other_collection(&mut self) -> anyhow::Result<CollectionUid> {
+        let collection = Collection {
+            title: "Other Collection".into(),
+            notes: None,
+            kind: None,
+            color: None,
+            media_source_config: MediaSourceConfig {
+                content_path: ContentPathConfig::VirtualFilePath(VirtualFilePathConfig {
+                    root_url: other_root_url()?,
+                    excluded_paths: Vec::new(),
+                }),
+            },
+        };
+        Ok(crate::collection::create(&mut self.connection, collection)?
+            .hdr
+            .uid
+            .clone())
+    }
+
+    /// Scan all directories and import new or modified files.
+    fn scan_and_import_files(&mut self) -> anyhow::Result<()> {
+        crate::media::tracker::scan_directories::scan_directories(
+            &mut self.connection,
+            &self.collection_uid,
+            &Default::default(),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )?;
+        crate::media::tracker::import_files::import_files(
+            &mut self.connection,
+            &self.collection_uid,
+            &aoide_core_api::media::tracker::import_files::Params {
+                root_url: None,
+                sync_mode: SyncMode::Modified,
+            },
+            ImportTrackConfig::default(),
+            &std::convert::identity,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )?;
+        Ok(())
+    }
+
+    fn load_all_tracks(&mut self) -> anyhow::Result<Vec<TrackEntity>> {
+        let mut tracks = Vec::<(aoide_repo::track::RecordHeader, TrackEntity)>::new();
+        crate::track::search::search(
+            &mut self.connection,
+            &self.collection_uid,
+            &Default::default(),
+            &Default::default(),
+            &mut tracks,
+        )?;
+        Ok(tracks.into_iter().map(|(_, entity)| entity).collect())
+    }
+
+    fn purge_untracked(&mut self, root_url: Option<BaseUrl>) -> crate::Result<usize> {
+        crate::media::source::purge_untracked::purge_untracked(
+            &mut self.connection,
+            &self.collection_uid,
+            &aoide_core_api::media::source::purge_untracked::Params { root_url },
+        )
+        .map(|outcome| outcome.summary.purged)
+    }
+
     fn file_path(&self) -> std::path::PathBuf {
         self.root_dir.path().join(FILE_NAME)
     }
@@ -147,6 +212,16 @@ impl Fixture {
         })?;
         Ok(outcome)
     }
+}
+
+fn other_root_url() -> anyhow::Result<BaseUrl> {
+    // Windows requires a drive letter for file URLs to be convertible into paths.
+    BaseUrl::parse_strict(if cfg!(windows) {
+        "file:///C:/other/"
+    } else {
+        "file:///other/"
+    })
+    .map_err(Into::into)
 }
 
 fn export_params() -> ExportParams {
@@ -323,28 +398,7 @@ fn export_unsynchronized_track() -> anyhow::Result<()> {
 fn reject_update_of_track_from_other_collection() -> anyhow::Result<()> {
     let mut fixture = Fixture::new()?;
     let imported_entity = fixture.import_track()?;
-    let other_collection = Collection {
-        title: "Other Collection".into(),
-        notes: None,
-        kind: None,
-        color: None,
-        media_source_config: MediaSourceConfig {
-            content_path: ContentPathConfig::VirtualFilePath(VirtualFilePathConfig {
-                // Windows requires a drive letter for file URLs to be convertible into paths.
-                root_url: BaseUrl::parse_strict(if cfg!(windows) {
-                    "file:///C:/other/"
-                } else {
-                    "file:///other/"
-                })?,
-                excluded_paths: Vec::new(),
-            }),
-        },
-    };
-    let other_collection_uid =
-        crate::collection::create(&mut fixture.connection, other_collection)?
-            .hdr
-            .uid
-            .clone();
+    let other_collection_uid = fixture.create_other_collection()?;
     let result = fixture.connection.transaction(|connection| {
         export_one(
             connection,
@@ -627,5 +681,100 @@ fn load_many_preserves_order_and_skips_unknown_tracks() -> anyhow::Result<()> {
     let entity = crate::track::load::load_one(&mut fixture.connection, &entity.hdr.uid)?;
     assert_eq!(vec![entity.clone(), entity], entities);
 
+    Ok(())
+}
+
+#[test]
+fn find_unsynchronized_tracks_only_in_the_given_collection() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    let entity = fixture.import_track()?;
+    let entity = fixture.save_track(&entity, edit_track(&entity.body.track))?;
+    let other_collection_uid = fixture.create_other_collection()?;
+
+    let mut find_unsynchronized = |collection_uid: &CollectionUid| {
+        crate::track::find_unsynchronized::find_unsynchronized(
+            &mut fixture.connection,
+            collection_uid,
+            Default::default(),
+            &Default::default(),
+        )
+    };
+    let unsynchronized = find_unsynchronized(&fixture.collection_uid)?;
+    assert_eq!(1, unsynchronized.len());
+    assert_eq!(entity.hdr, unsynchronized[0].hdr);
+    assert!(find_unsynchronized(&other_collection_uid)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn purge_untracked_rejects_a_root_url_outside_of_the_collection() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    // Not tracked, because the directory has not been scanned.
+    fixture.import_track()?;
+
+    assert!(matches!(
+        fixture.purge_untracked(Some(other_root_url()?)),
+        Err(crate::Error::Input(_))
+    ));
+    assert_eq!(1, fixture.load_all_tracks()?.len());
+
+    assert_eq!(1, fixture.purge_untracked(None)?);
+    assert_eq!(0, fixture.load_all_tracks()?.len());
+    Ok(())
+}
+
+#[test]
+fn relinked_tracks_are_tracked() -> anyhow::Result<()> {
+    use aoide_core::util::clock::{DateOrDateTime, YyyyMmDdDate};
+
+    // Different dates to verify that each of them is compared with its counterpart.
+    fn set_release_dates(track: &Track) -> Track {
+        let mut track = track.clone();
+        track.released_at = Some(DateOrDateTime::Date(YyyyMmDdDate::new_unchecked(
+            20_200_202,
+        )));
+        track.released_orig_at = Some(DateOrDateTime::Date(YyyyMmDdDate::new_unchecked(
+            19_900_101,
+        )));
+        track
+    }
+
+    let mut fixture = Fixture::new()?;
+    fixture.scan_and_import_files()?;
+    let [old_entity] = <[_; 1]>::try_from(fixture.load_all_tracks()?).unwrap();
+    let old_entity = fixture.save_track(&old_entity, set_release_dates(&old_entity.body.track))?;
+
+    // Move the file into a subdirectory.
+    let new_dir_path = fixture.root_dir.path().join("moved");
+    std::fs::create_dir(&new_dir_path)?;
+    std::fs::rename(fixture.file_path(), new_dir_path.join(FILE_NAME))?;
+    fixture.scan_and_import_files()?;
+    let tracks = fixture.load_all_tracks()?;
+    assert_eq!(2, tracks.len());
+    let new_entity = tracks
+        .into_iter()
+        .find(|entity| entity.hdr.uid != old_entity.hdr.uid)
+        .unwrap();
+    fixture.save_track(&new_entity, set_release_dates(&new_entity.body.track))?;
+
+    let relinked = fixture.connection.transaction(|connection| {
+        crate::media::tracker::relink::relink_tracks_with_untracked_media_sources(
+            connection,
+            &fixture.collection_uid,
+            Default::default(),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+    })?;
+    assert_eq!(1, relinked.len());
+
+    // The old track has replaced the new track and must not be purged.
+    assert_eq!(0, fixture.purge_untracked(None)?);
+    let [entity] = <[_; 1]>::try_from(fixture.load_all_tracks()?).unwrap();
+    assert_eq!(old_entity.hdr.uid, entity.hdr.uid);
+    assert_eq!(
+        relinked[0].new_path,
+        entity.body.track.media_source.content.link.path
+    );
     Ok(())
 }
