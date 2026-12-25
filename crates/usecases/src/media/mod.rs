@@ -15,7 +15,7 @@ use aoide_media_file::{
     fs::open_file_for_reading,
     io::{
         export::{ExportTrackConfig, export_track_to_file_path},
-        import::{ImportTrack, ImportTrackConfig, Issues, Reader, import_into_track},
+        import::{ImportTrack, ImportTrackConfig, Issues, import_into_track},
     },
     util::guess_mime_from_file_path,
 };
@@ -169,8 +169,7 @@ pub fn import_track_from_file_path(
         rev: new_content_rev,
     };
     let mut track = import_track()?.with_content(content_link, content_type);
-    let mut reader: Box<dyn Reader> = Box::new(BufReader::new(file));
-    let issues = import_into_track(&mut reader, config, &mut track)?;
+    let issues = import_into_track(BufReader::new(file), config, &mut track)?;
     if issues.is_empty() {
         log::debug!(
             "Finished import of file \"{canonical_path}\" without issues",

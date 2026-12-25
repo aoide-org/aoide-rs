@@ -48,12 +48,4 @@ pub(crate) fn export_track_to_tag(
         track,
         edit_embedded_artwork_image,
     );
-
-    #[cfg(feature = "serato-markers")]
-    if config
-        .flags
-        .contains(crate::io::export::ExportTrackFlags::SERATO_MARKERS)
-    {
-        log::warn!("TODO: Export Serato markers");
-    }
 }

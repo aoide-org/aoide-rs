@@ -10,9 +10,11 @@ use lofty::mp4::{Ilst, Mp4File};
 
 use aoide_core::{media::artwork::EditEmbeddedArtworkImage, track::Track};
 
+#[cfg(feature = "serato-markers")]
+use crate::io::import::ImportTrackFlags;
 use crate::io::{
     export::ExportTrackConfig,
-    import::{ImportTrackConfig, ImportTrackFlags, Importer},
+    import::{ImportTrackConfig, Importer},
 };
 
 #[cfg(feature = "serato-markers")]
@@ -31,107 +33,47 @@ const SERATO_MARKERS2_IDENT: AtomIdent<'_> = AtomIdent::Freeform {
 #[must_use]
 fn import_serato_markers(
     importer: &mut Importer,
-    ilst: &lofty::mp4::Ilst,
+    ilst: &Ilst,
 ) -> Option<triseratops::tag::TagContainer> {
-    let mut parsed = false;
+    use triseratops::tag::{TagContainer, TagFormat};
 
-    let mut serato_tags = triseratops::tag::TagContainer::new();
-
-    if let Some(data) = ilst
-        .get(&SERATO_MARKERS_IDENT)
-        .and_then(|atom| atom.data().next())
-    {
-        match data {
-            AtomData::UTF8(input) => {
-                match serato_tags.parse_markers(input.as_bytes(), triseratops::tag::TagFormat::MP4)
-                {
-                    Ok(()) => {
-                        parsed = true;
-                    }
-                    Err(err) => {
-                        importer.add_issue(format!("Failed to parse Serato Markers: {err}"));
-                    }
-                }
-            }
-            data => {
-                importer.add_issue(format!("Unexpected data for Serato Markers: {data:?}"));
-            }
-        }
-    }
-
-    if let Some(data) = ilst
-        .get(&SERATO_MARKERS2_IDENT)
-        .and_then(|atom| atom.data().next())
-    {
-        match data {
-            AtomData::UTF8(input) => {
-                match serato_tags.parse_markers2(input.as_bytes(), triseratops::tag::TagFormat::MP4)
-                {
-                    Ok(()) => {
-                        parsed = true;
-                    }
-                    Err(err) => {
-                        importer.add_issue(format!("Failed to parse Serato Markers2: {err}"));
-                    }
-                }
-            }
-            data => {
-                importer.add_issue(format!("Unexpected data for Serato Markers2: {data:?}"));
-            }
-        }
-    }
-
-    parsed.then_some(serato_tags)
+    let mut serato_tags = TagContainer::new();
+    let markers_parsed = parse_serato_atom(
+        importer,
+        ilst,
+        &SERATO_MARKERS_IDENT,
+        "Serato Markers",
+        |data| serato_tags.parse_markers(data, TagFormat::MP4),
+    );
+    let markers2_parsed = parse_serato_atom(
+        importer,
+        ilst,
+        &SERATO_MARKERS2_IDENT,
+        "Serato Markers2",
+        |data| serato_tags.parse_markers2(data, TagFormat::MP4),
+    );
+    (markers_parsed || markers2_parsed).then_some(serato_tags)
 }
 
-#[derive(Debug, Default)]
-struct Import {
-    #[cfg(feature = "serato-markers")]
-    serato_tags: Option<triseratops::tag::TagContainer>,
-}
-
-impl Import {
-    fn build(
-        #[cfg(feature = "serato-markers")] importer: &mut Importer,
-        #[cfg(not(feature = "serato-markers"))] _importer: &mut Importer,
-        config: &ImportTrackConfig,
-        #[cfg(feature = "serato-markers")] ilst: &Ilst,
-        #[cfg(not(feature = "serato-markers"))] _ilst: &Ilst,
-    ) -> Self {
-        debug_assert!(config.flags.contains(ImportTrackFlags::METADATA));
-
-        #[cfg(feature = "serato-markers")]
-        let serato_tags = config
-            .flags
-            .contains(ImportTrackFlags::SERATO_MARKERS)
-            .then(|| import_serato_markers(importer, ilst))
-            .flatten();
-
-        Self {
-            #[cfg(feature = "serato-markers")]
-            serato_tags,
-        }
-    }
-
-    #[cfg_attr(
-        not(feature = "serato-markers"),
-        expect(clippy::missing_const_for_fn, reason = "empty without features")
-    )]
-    fn finish(
-        self,
-        #[cfg(feature = "serato-markers")] track: &mut Track,
-        #[cfg(not(feature = "serato-markers"))] _track: &mut Track,
-    ) {
-        let Self {
-            #[cfg(feature = "serato-markers")]
-            serato_tags,
-        } = self;
-
-        #[cfg(feature = "serato-markers")]
-        if let Some(serato_tags) = &serato_tags {
-            super::import_serato_tags(track, serato_tags);
-        }
-    }
+/// Returns `true` if the atom is present and has been parsed.
+#[cfg(feature = "serato-markers")]
+fn parse_serato_atom<E: std::fmt::Display>(
+    importer: &mut Importer,
+    ilst: &Ilst,
+    ident: &AtomIdent<'_>,
+    name: &str,
+    parse: impl FnOnce(&[u8]) -> Result<(), E>,
+) -> bool {
+    let Some(data) = ilst.get(ident).and_then(|atom| atom.data().next()) else {
+        return false;
+    };
+    let AtomData::UTF8(input) = data else {
+        importer.add_issue(format!("Unexpected data for {name}: {data:?}"));
+        return false;
+    };
+    parse(input.as_bytes())
+        .inspect_err(|err| importer.add_issue(format!("Failed to parse {name}: {err}")))
+        .is_ok()
 }
 
 pub(crate) fn import_file_into_track(
@@ -141,20 +83,22 @@ pub(crate) fn import_file_into_track(
     track: &mut Track,
 ) {
     // Pre-processing
-    let import = config
+    #[cfg(feature = "serato-markers")]
+    let serato_tags = config
         .flags
-        .contains(ImportTrackFlags::METADATA)
+        .contains(ImportTrackFlags::METADATA | ImportTrackFlags::SERATO_MARKERS)
         .then(|| mp4_file.ilst())
         .flatten()
-        .map(|ilst| Import::build(importer, config, ilst));
+        .and_then(|ilst| import_serato_markers(importer, ilst));
 
     // Import generic metadata
     let tagged_file = mp4_file.into();
     super::import_tagged_file_into_track(importer, config, tagged_file, track);
 
     // Post-processing
-    if let Some(import) = import {
-        import.finish(track);
+    #[cfg(feature = "serato-markers")]
+    if let Some(serato_tags) = &serato_tags {
+        super::import_serato_tags(track, serato_tags);
     }
 }
 
@@ -170,14 +114,6 @@ pub(crate) fn export_track_to_tag(
         track,
         edit_embedded_artwork_image,
     );
-
-    #[cfg(feature = "serato-markers")]
-    if config
-        .flags
-        .contains(crate::io::export::ExportTrackFlags::SERATO_MARKERS)
-    {
-        log::warn!("TODO: Export Serato markers");
-    }
 }
 
 pub(crate) fn export_track_to_file_ilst(

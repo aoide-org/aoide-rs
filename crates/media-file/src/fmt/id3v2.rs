@@ -3,11 +3,7 @@
 
 use lofty::id3::v2::Id3v2Tag;
 
-use aoide_core::{
-    media::artwork::EditEmbeddedArtworkImage,
-    music::tempo::TempoBpm,
-    track::{Track, metric::MetricsFlags},
-};
+use aoide_core::{media::artwork::EditEmbeddedArtworkImage, track::Track};
 
 use crate::{
     io::{
@@ -28,12 +24,18 @@ pub(super) struct Import {
 }
 
 impl Import {
+    /// Extract custom metadata that is not supported by the generic import.
+    ///
+    /// Returns `None` if there is nothing to import.
     pub(super) fn build(
         importer: &mut Importer,
         config: &ImportTrackConfig,
-        tag: &Id3v2Tag,
-    ) -> Self {
-        debug_assert!(config.flags.contains(ImportTrackFlags::METADATA));
+        tag: Option<&Id3v2Tag>,
+    ) -> Option<Self> {
+        if !config.flags.contains(ImportTrackFlags::METADATA) {
+            return None;
+        }
+        let tag = tag?;
 
         let float_bpm = tag
             .get_user_text(TXXX_BPM_DESCRIPTION)
@@ -46,11 +48,11 @@ impl Import {
             .then(|| import_serato_markers(importer, tag))
             .flatten();
 
-        Self {
+        Some(Self {
             float_bpm,
             #[cfg(feature = "serato-markers")]
             serato_tags,
-        }
+        })
     }
 
     pub(super) fn finish(self, track: &mut Track) {
@@ -62,18 +64,7 @@ impl Import {
 
         if let Some(float_bpm) = float_bpm {
             // Unconditionally assume that the value is fractional.
-            track
-                .metrics
-                .flags
-                .set(MetricsFlags::TEMPO_BPM_INTEGER, false);
-            let old_tempo_bpm = &mut track.metrics.tempo_bpm;
-            let new_tempo_bpm = TempoBpm::from(float_bpm);
-            if let Some(old_tempo_bpm) = old_tempo_bpm
-                && *old_tempo_bpm != new_tempo_bpm
-            {
-                log::debug!("Replacing tempo: {old_tempo_bpm} -> {new_tempo_bpm}");
-            }
-            *old_tempo_bpm = Some(new_tempo_bpm);
+            super::replace_tempo_bpm(&mut track.metrics, float_bpm.into(), false);
         }
 
         #[cfg(feature = "serato-markers")]
@@ -85,49 +76,51 @@ impl Import {
 
 #[cfg(feature = "serato-markers")]
 #[must_use]
-pub(super) fn import_serato_markers(
-    importer: &mut crate::io::import::Importer,
+fn import_serato_markers(
+    importer: &mut Importer,
     tag: &Id3v2Tag,
 ) -> Option<triseratops::tag::TagContainer> {
-    use lofty::id3::v2::FrameId;
+    use triseratops::tag::{Markers, Markers2, TagContainer, TagFormat, format::id3::ID3Tag};
 
-    let mut serato_tags = triseratops::tag::TagContainer::new();
-    let mut parsed = false;
+    let mut serato_tags = TagContainer::new();
+    let markers_parsed = parse_serato_frame(
+        importer,
+        tag,
+        <Markers as ID3Tag>::ID3_TAG,
+        "Serato Markers",
+        |data| serato_tags.parse_markers(data, TagFormat::ID3),
+    );
+    let markers2_parsed = parse_serato_frame(
+        importer,
+        tag,
+        <Markers2 as ID3Tag>::ID3_TAG,
+        "Serato Markers2",
+        |data| serato_tags.parse_markers(data, TagFormat::ID3),
+    );
+    (markers_parsed || markers2_parsed).then_some(serato_tags)
+}
 
-    if let Some(frame) = tag.get(&FrameId::Valid(
-        <triseratops::tag::Markers as triseratops::tag::format::id3::ID3Tag>::ID3_TAG.into(),
-    )) {
-        if let lofty::id3::v2::Frame::Binary(frame) = frame {
-            match serato_tags.parse_markers(&frame.data, triseratops::tag::TagFormat::ID3) {
-                Ok(()) => {
-                    parsed = true;
-                }
-                Err(err) => {
-                    importer.add_issue(format!("Failed to parse Serato Markers: {err}"));
-                }
-            }
-        } else {
-            importer.add_issue(format!("Unexpected Serato Markers frame: {frame:?}"));
-        }
-    }
-    if let Some(frame) = tag.get(&FrameId::Valid(
-        <triseratops::tag::Markers2 as triseratops::tag::format::id3::ID3Tag>::ID3_TAG.into(),
-    )) {
-        if let lofty::id3::v2::Frame::Binary(frame) = frame {
-            match serato_tags.parse_markers(&frame.data, triseratops::tag::TagFormat::ID3) {
-                Ok(()) => {
-                    parsed = true;
-                }
-                Err(err) => {
-                    importer.add_issue(format!("Failed to parse Serato Markers2: {err}"));
-                }
-            }
-        } else {
-            importer.add_issue(format!("Unexpected Serato Markers2 frame: {frame:?}"));
-        }
-    }
+/// Returns `true` if the frame is present and has been parsed.
+#[cfg(feature = "serato-markers")]
+fn parse_serato_frame<E: std::fmt::Display>(
+    importer: &mut Importer,
+    tag: &Id3v2Tag,
+    frame_id: &'static str,
+    name: &str,
+    parse: impl FnOnce(&[u8]) -> Result<(), E>,
+) -> bool {
+    use lofty::id3::v2::{Frame, FrameId};
 
-    parsed.then_some(serato_tags)
+    let Some(frame) = tag.get(&FrameId::Valid(frame_id.into())) else {
+        return false;
+    };
+    let Frame::Binary(frame) = frame else {
+        importer.add_issue(format!("Unexpected {name} frame: {frame:?}"));
+        return false;
+    };
+    parse(&frame.data)
+        .inspect_err(|err| importer.add_issue(format!("Failed to parse {name}: {err}")))
+        .is_ok()
 }
 
 pub(crate) fn export_track_to_tag(
@@ -153,13 +146,5 @@ pub(crate) fn export_track_to_tag(
         tag.insert_user_text(TXXX_BPM_DESCRIPTION.into(), formatted.into());
     } else {
         tag.remove_user_text(TXXX_BPM_DESCRIPTION);
-    }
-
-    #[cfg(feature = "serato-markers")]
-    if config
-        .flags
-        .contains(crate::io::export::ExportTrackFlags::SERATO_MARKERS)
-    {
-        log::warn!("TODO: Export Serato markers");
     }
 }

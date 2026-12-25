@@ -117,24 +117,18 @@ pub fn export_and_encode_tags_into(
     tags: Canonical<&Tags<'_>>,
     encoded_tags: &mut Vec<PlainTag<'_>>,
 ) -> std::fmt::Result {
-    if encoded_tags.len() == 1 {
-        let PlainTag { label, score } = encoded_tags.drain(..).next().expect("exactly one item");
-        let mut encoded = label.unwrap_or_default().into();
-        crate::util::gigtag::update_tags_in_encoded(tags, &mut encoded)?;
-        let tag = PlainTag {
-            label: aoide_core::tag::Label::clamp_from(encoded),
-            score,
-        };
-        *encoded_tags = vec![tag];
+    // Extend the label of a single, existing tag or append a new one.
+    let PlainTag { label, score } = if encoded_tags.len() == 1 {
+        encoded_tags.pop().expect("exactly one item")
     } else {
-        let mut encoded = Cow::Owned(String::new());
-        crate::util::gigtag::update_tags_in_encoded(tags, &mut encoded)?;
-        let tag = PlainTag {
-            label: aoide_core::tag::Label::clamp_from(encoded),
-            ..Default::default()
-        };
-        encoded_tags.push(tag);
-    }
+        Default::default()
+    };
+    let mut encoded = label.unwrap_or_default().into();
+    update_tags_in_encoded(tags, &mut encoded)?;
+    encoded_tags.push(PlainTag {
+        label: aoide_core::tag::Label::clamp_from(encoded),
+        score,
+    });
     Ok(())
 }
 
@@ -287,7 +281,7 @@ fn import_and_extract_tags_from_label_eagerly_into(
 }
 
 #[must_use]
-pub fn import_from_faceted_tags(mut faceted_tags: FacetedTags<'static>) -> TagsMap<'static> {
+fn import_from_faceted_tags(mut faceted_tags: FacetedTags<'static>) -> TagsMap<'static> {
     let mut tags_map = TagsMap::default();
     faceted_tags.tags.retain_mut(|plain_tag| {
         if let Some(label) = plain_tag.label.as_mut() {
@@ -321,6 +315,15 @@ pub fn import_from_faceted_tags(mut faceted_tags: FacetedTags<'static>) -> TagsM
         tags_map.replace(facet_key, tags);
     }
     tags_map
+}
+
+/// Decode gig tags from the labels of a facet and merge them.
+///
+/// Labels or parts of labels that could not be decoded are preserved.
+pub fn decode_faceted_tags(tags_map: &mut TagsMap<'static>, facet_id: &FacetId) {
+    if let Some(faceted_tags) = tags_map.remove_faceted_tags(facet_id) {
+        tags_map.merge(import_from_faceted_tags(faceted_tags));
+    }
 }
 
 #[cfg(test)]

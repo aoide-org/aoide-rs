@@ -9,7 +9,7 @@ use aoide_core::{
 use aoide_media_file::{
     io::{
         export::export_track_to_file_with_type,
-        import::{ImportTrack, Reader, import_into_track},
+        import::{ImportTrack, import_into_track},
     },
     util::guess_mime_from_file_path,
 };
@@ -43,9 +43,8 @@ fn import_new_track_from_file_path<T: AsRef<Path>>(
         rev: None,
     };
     let mut track = import_track.with_content(content_link, content_type);
-    let file = Box::new(std::fs::File::open(file_path.as_ref()).unwrap());
-    let mut reader: Box<dyn Reader> = Box::new(BufReader::new(file));
-    let issues = import_into_track(&mut reader, &Default::default(), &mut track).unwrap();
+    let file = std::fs::File::open(file_path.as_ref()).unwrap();
+    let issues = import_into_track(BufReader::new(file), &Default::default(), &mut track).unwrap();
     if !issues.is_empty() {
         println!("Import issues: {issues:?}");
     }

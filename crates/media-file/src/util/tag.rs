@@ -19,35 +19,20 @@ impl TagMappingConfig {
         score * self.split_score_attenuation
     }
 
-    pub fn join_labels_with_separator<'label>(
-        labels: impl IntoIterator<Item = Cow<'label, str>>,
-        separator: impl AsRef<str>,
-    ) -> Option<Cow<'label, str>> {
-        let separator = separator.as_ref();
-        debug_assert_ne!(separator, "");
-        labels.into_iter().fold(None, |joined_labels, next_label| {
-            if let Some(joined_labels) = joined_labels {
-                if next_label.is_empty() {
-                    return Some(joined_labels);
-                }
-                let mut joined_labels: String = joined_labels.into_owned();
-                joined_labels.push_str(separator);
-                joined_labels.push_str(&next_label);
-                Some(joined_labels.into())
-            } else {
-                if next_label.is_empty() {
-                    return None;
-                }
-                Some(next_label)
-            }
-        })
-    }
-
     pub fn join_labels<'label>(
         &self,
         labels: impl IntoIterator<Item = Cow<'label, str>>,
     ) -> Option<Cow<'label, str>> {
-        Self::join_labels_with_separator(labels, &self.label_separator)
+        debug_assert_ne!(self.label_separator, "");
+        labels
+            .into_iter()
+            .filter(|label| !label.is_empty())
+            .reduce(|joined_labels, next_label| {
+                let mut joined_labels = joined_labels.into_owned();
+                joined_labels.push_str(&self.label_separator);
+                joined_labels.push_str(&next_label);
+                joined_labels.into()
+            })
     }
 }
 
@@ -66,13 +51,6 @@ impl FacetedTagMappingConfig {
 impl From<FacetedTagMappingConfigInner> for FacetedTagMappingConfig {
     fn from(inner: FacetedTagMappingConfigInner) -> Self {
         Self::new(inner)
-    }
-}
-
-impl From<FacetedTagMappingConfig> for FacetedTagMappingConfigInner {
-    fn from(outer: FacetedTagMappingConfig) -> Self {
-        let FacetedTagMappingConfig(inner) = outer;
-        inner
     }
 }
 

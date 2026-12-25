@@ -83,8 +83,7 @@ fn visit(
         &mut directory_visitor,
         &mut report_progress_fn,
     )
-    .unwrap()
-    .finish_and_report(&mut report_progress_fn);
+    .unwrap();
     let mut finished = directory_visitor.finished;
     finished.sort_unstable();
     (outcome, finished, num_reports)

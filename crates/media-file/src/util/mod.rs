@@ -33,11 +33,11 @@ use aoide_core::{
         clock::{
             DateOrDateTime, DayOfMonthType, MonthType, OffsetDateTimeMs, YearType, YyyyMmDdDate,
         },
-        string::{trimmed_non_empty_from, trimmed_non_empty_from_owned},
+        string::trimmed_non_empty_from,
     },
 };
 
-use crate::{io::import::Importer, prelude::*};
+use crate::{Error, Result, io::import::Importer};
 
 pub mod tag;
 
@@ -52,40 +52,16 @@ pub fn trim_readable(input: &str) -> &str {
     input.trim_matches(|c: char| c.is_whitespace() || c.is_control())
 }
 
-pub fn guess_mime_from_file_ext(file_ext: &str) -> Result<Mime> {
-    let mime_guess = mime_guess::from_ext(file_ext);
-    if mime_guess.first().is_none() {
-        return Err(Error::UnknownContentType(format!(
-            "unsupported file extension \"{file_ext}\"",
-        )));
-    }
-    mime_guess
-        .iter()
-        .filter(|mime| mime.type_() == mime::AUDIO)
-        .chain(mime_guess.iter().filter(|mime| mime.type_() == mime::VIDEO))
-        .next()
-        .ok_or(Error::UnknownContentType(format!(
-            "unsupported file extension \"{file_ext}\"",
-        )))
-}
-
 pub fn guess_mime_from_file_path(path: impl AsRef<Path>) -> Result<Mime> {
-    let mime_guess = mime_guess::from_path(path.as_ref());
-    if mime_guess.first().is_none() {
-        return Err(Error::UnknownContentType(format!(
-            "file path \"{path}\"",
-            path = path.as_ref().display()
-        )));
-    }
+    let path = path.as_ref();
+    let mime_guess = mime_guess::from_path(path);
     mime_guess
         .iter()
-        .filter(|mime| mime.type_() == mime::AUDIO)
-        .chain(mime_guess.iter().filter(|mime| mime.type_() == mime::VIDEO))
-        .next()
-        .ok_or(Error::UnknownContentType(format!(
-            "file path \"{path}\"",
-            path = path.as_ref().display()
-        )))
+        .find(|mime| mime.type_() == mime::AUDIO)
+        .or_else(|| mime_guess.iter().find(|mime| mime.type_() == mime::VIDEO))
+        .ok_or_else(|| {
+            Error::UnknownContentType(format!("file path \"{path}\"", path = path.display()))
+        })
 }
 
 /// Determines the next kind and adjusts the previous kind.
@@ -186,7 +162,7 @@ pub fn push_next_actor<'a>(
         ActorKind::Summary => adjust_summary_actor_kind(actors.as_mut_slice(), role, &name),
         ActorKind::Individual => ActorKind::Individual,
         ActorKind::Sorting => {
-            if let Some(actor) = Actors::filter_kind_role(actors.as_slice(), kind, role).next() {
+            if let Some(actor) = Actors::sort_actor(actors.iter(), role) {
                 // Only a single sorting actor is supported
                 if name == actor.name {
                     // Silently ignore redundant/duplicate sorting actors
@@ -346,50 +322,22 @@ pub(crate) fn format_tempo_bpm(
 #[must_use]
 pub(crate) fn parse_key_signature(input: &str) -> Option<KeySignature> {
     let input = trim_readable(input);
-    if input.is_empty() {
-        return None;
-    }
-    if input.starts_with(|c: char| c.is_ascii_alphanumeric()) {
-        if input.starts_with(|c: char| c.is_ascii_digit()) {
-            // Lancelot is the most common encoding and also recommended
-            // as an alternative for the TKEY frame in ID3v2.
-            let key_code = KeyCode::try_from_lancelot_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_openkey_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-        } else {
-            // Try the ID3v2 recommendation for TKEY first.
-            let key_code = KeyCode::try_from_serato_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_canonical_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_traditional_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_traditional_ascii_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_beatport_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-            let key_code = KeyCode::try_from_traxsource_str(input);
-            if let Some(key_code) = key_code {
-                return Some(key_code.into());
-            }
-        }
-    }
-    None
+    let key_code = if input.starts_with(|c: char| c.is_ascii_digit()) {
+        // Lancelot is the most common encoding and also recommended
+        // as an alternative for the TKEY frame in ID3v2.
+        KeyCode::try_from_lancelot_str(input).or_else(|| KeyCode::try_from_openkey_str(input))
+    } else if input.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        // Try the ID3v2 recommendation for TKEY first.
+        KeyCode::try_from_serato_str(input)
+            .or_else(|| KeyCode::try_from_canonical_str(input))
+            .or_else(|| KeyCode::try_from_traditional_str(input))
+            .or_else(|| KeyCode::try_from_traditional_ascii_str(input))
+            .or_else(|| KeyCode::try_from_beatport_str(input))
+            .or_else(|| KeyCode::try_from_traxsource_str(input))
+    } else {
+        None
+    };
+    key_code.map(Into::into)
 }
 
 #[must_use]
@@ -503,14 +451,6 @@ pub(crate) fn parse_year_tag(value: &str) -> Option<DateOrDateTime> {
 
 pub fn ingest_title_from<'a>(name: impl Into<Cow<'a, str>>, kind: TitleKind) -> Option<Title> {
     trimmed_non_empty_from(name).map(|name| Title {
-        name: name.into(),
-        kind,
-    })
-}
-
-#[must_use]
-pub fn ingest_title_from_owned(name: String, kind: TitleKind) -> Option<Title> {
-    trimmed_non_empty_from_owned(name).map(|name| Title {
         name: name.into(),
         kind,
     })

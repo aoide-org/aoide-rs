@@ -90,73 +90,11 @@ pub struct ProgressEvent {
 }
 
 impl ProgressEvent {
-    #[must_use]
-    pub fn start() -> Self {
+    fn start() -> Self {
         Self {
             started_at: Instant::now(),
             status: Status::InProgress,
             progress: Default::default(),
-        }
-    }
-
-    #[must_use]
-    pub fn elapsed_since_started(&self) -> Duration {
-        self.started_at.elapsed()
-    }
-
-    pub const fn try_finish(&mut self) -> bool {
-        if !matches!(self.status, Status::InProgress) {
-            return false;
-        }
-        self.status = Status::Finished;
-        true
-    }
-
-    pub fn abort(&mut self) {
-        debug_assert_eq!(self.status, Status::InProgress);
-        self.status = Status::Aborted;
-    }
-
-    pub fn fail(&mut self) {
-        debug_assert_eq!(self.status, Status::InProgress);
-        self.status = Status::Failed;
-    }
-
-    /// Finish the progress after the traversal has completed, send a final
-    /// report, and finalize it.
-    ///
-    /// Returns the outcome and the elapsed time since started.
-    #[must_use]
-    pub fn finish_and_report(
-        mut self,
-        report_progress_fn: &mut impl FnMut(&Self),
-    ) -> (Outcome, Duration) {
-        self.try_finish();
-        report_progress_fn(&self);
-        let elapsed = self.elapsed_since_started();
-        (self.finalize(), elapsed)
-    }
-
-    #[must_use]
-    pub fn finalize(self) -> Outcome {
-        let Self {
-            started_at: _,
-            status,
-            progress,
-        } = self;
-        let completion = match status {
-            Status::InProgress => {
-                unreachable!("still in progress");
-            }
-            Status::Failed => {
-                unreachable!("failed");
-            }
-            Status::Finished => Completion::Finished,
-            Status::Aborted => Completion::Aborted,
-        };
-        Outcome {
-            completion,
-            progress,
         }
     }
 }
@@ -206,53 +144,56 @@ pub trait DirectoryVisitor {
     ) -> std::result::Result<AfterAncestorFinished, Self::AfterAncestorFinishedError>;
 }
 
-/// Finish visiting an ancestor directory.
+/// Finish visiting all ancestor directories at or below the given depth.
 ///
 /// Breaks if the traversal has been aborted by the directory visitor.
-fn finish_ancestor<C, T, V, E1, E2>(
+fn finish_ancestors<C, T, V, E1, E2>(
     context: &mut C,
-    (ancestor_path, ancestor_visitor): (PathBuf, V),
+    ancestor_visitors: &mut Vec<(PathBuf, V)>,
+    depth: usize,
     directory_visitor: &mut impl DirectoryVisitor<
         AncestorVisitor = V,
         AncestorFinished = T,
         AfterAncestorFinishedError = E2,
     >,
-    progress_event: &mut ProgressEvent,
-    report_progress_fn: &mut impl FnMut(&ProgressEvent),
+    progress: &mut Progress,
 ) -> Result<ControlFlow<()>>
 where
     V: AncestorVisitor<C, T, E1>,
     E1: Into<Error>,
     E2: Into<Error>,
 {
-    let ancestor_finished = ancestor_visitor.finish(context).map_err(Into::into)?;
-    log::debug!(
-        "Finalized parent directory: {path}",
-        path = ancestor_path.display()
-    );
-    let after_ancestor_finished = directory_visitor
-        .after_ancestor_finished(&ancestor_path, ancestor_finished)
-        .map_err(Into::into)?;
-    progress_event.progress.directories.finished += 1;
-    match after_ancestor_finished {
-        AfterAncestorFinished::Continue => Ok(ControlFlow::Continue(())),
-        AfterAncestorFinished::Abort => {
-            log::debug!(
-                "Aborting directory tree traversal after finishing parent directory: {path}",
-                path = ancestor_path.display()
-            );
-            progress_event.abort();
-            report_progress_fn(progress_event);
-            Ok(ControlFlow::Break(()))
+    while ancestor_visitors.len() > depth {
+        let (ancestor_path, ancestor_visitor) =
+            ancestor_visitors.pop().expect("last ancestor visitor");
+        let ancestor_finished = ancestor_visitor.finish(context).map_err(Into::into)?;
+        log::debug!(
+            "Finalized parent directory: {path}",
+            path = ancestor_path.display()
+        );
+        let after_ancestor_finished = directory_visitor
+            .after_ancestor_finished(&ancestor_path, ancestor_finished)
+            .map_err(Into::into)?;
+        progress.directories.finished += 1;
+        match after_ancestor_finished {
+            AfterAncestorFinished::Continue => (),
+            AfterAncestorFinished::Abort => {
+                log::debug!(
+                    "Aborting directory tree traversal after finishing parent directory: {path}",
+                    path = ancestor_path.display()
+                );
+                return Ok(ControlFlow::Break(()));
+            }
         }
     }
+    Ok(ControlFlow::Continue(()))
 }
 
 /// Visit directories and their entries in depth-first order
 ///
-/// Returns the unfinished progress event that could be finished and
-/// finalized by the caller for reporting, i.e. by invoking
-/// [`ProgressEvent::finish_and_report()`].
+/// Sends a final report after the traversal has finished, aborted, or failed.
+///
+/// Returns the outcome and the elapsed time.
 pub fn visit_directories<
     C,
     T,
@@ -272,9 +213,9 @@ pub fn visit_directories<
         AfterAncestorFinishedError = E2,
     >,
     report_progress_fn: &mut ReportProgressFn,
-) -> Result<ProgressEvent> {
+) -> Result<(Outcome, Duration)> {
     let mut progress_event = ProgressEvent::start();
-    match visit_directories_until_finished(
+    let result = visit_directories_until_finished(
         context,
         root_path,
         excluded_paths,
@@ -283,14 +224,21 @@ pub fn visit_directories<
         directory_visitor,
         &mut progress_event,
         report_progress_fn,
-    ) {
-        Ok(()) => Ok(progress_event),
-        Err(err) => {
-            progress_event.fail();
-            report_progress_fn(&progress_event);
-            Err(err)
-        }
-    }
+    );
+    progress_event.status = match &result {
+        Ok(Completion::Finished) => Status::Finished,
+        Ok(Completion::Aborted) => Status::Aborted,
+        Err(_) => Status::Failed,
+    };
+    report_progress_fn(&progress_event);
+    let elapsed = progress_event.started_at.elapsed();
+    result.map(|completion| {
+        let outcome = Outcome {
+            completion,
+            progress: progress_event.progress,
+        };
+        (outcome, elapsed)
+    })
 }
 
 /// Skip entries that would cause a cycle and propagate all other errors.
@@ -316,7 +264,6 @@ fn skip_entry_on_cycle(err: walkdir::Error) -> Result<()> {
     Err(Error::from(io_error.expect("I/O error")))
 }
 
-/// Returns early with `Ok(())` if aborted.
 #[expect(clippy::too_many_arguments)]
 fn visit_directories_until_finished<C, T, V, E1, E2>(
     context: &mut C,
@@ -331,7 +278,7 @@ fn visit_directories_until_finished<C, T, V, E1, E2>(
     >,
     progress_event: &mut ProgressEvent,
     report_progress_fn: &mut impl FnMut(&ProgressEvent),
-) -> Result<()>
+) -> Result<Completion>
 where
     V: AncestorVisitor<C, T, E1>,
     E1: Into<Error>,
@@ -355,9 +302,7 @@ where
     while let Some(entry) = cursor.next() {
         if abort_flag.load(Ordering::Relaxed) {
             log::debug!("Aborting directory tree traversal");
-            progress_event.abort();
-            report_progress_fn(progress_event);
-            return Ok(());
+            return Ok(Completion::Aborted);
         }
 
         let now = Instant::now();
@@ -389,19 +334,16 @@ where
         let relative_path = dir_entry.relative_path();
 
         // Stack unwinding of ancestors that are not parents of this entry
-        while ancestor_visitors.len() > dir_entry.depth() {
-            let ancestor = ancestor_visitors.pop().expect("last ancestor visitor");
-            if finish_ancestor(
-                context,
-                ancestor,
-                directory_visitor,
-                progress_event,
-                report_progress_fn,
-            )?
-            .is_break()
-            {
-                return Ok(());
-            }
+        if finish_ancestors(
+            context,
+            &mut ancestor_visitors,
+            dir_entry.depth(),
+            directory_visitor,
+            &mut progress_event.progress,
+        )?
+        .is_break()
+        {
+            return Ok(Completion::Aborted);
         }
         if let Some((ancestor_path, ancestor_visitor)) = ancestor_visitors.last_mut() {
             // Visit child entry
@@ -434,20 +376,18 @@ where
     }
 
     // Stack unwinding of remaining ancestors
-    while let Some(ancestor) = ancestor_visitors.pop() {
-        if finish_ancestor(
-            context,
-            ancestor,
-            directory_visitor,
-            progress_event,
-            report_progress_fn,
-        )?
-        .is_break()
-        {
-            return Ok(());
-        }
+    if finish_ancestors(
+        context,
+        &mut ancestor_visitors,
+        0,
+        directory_visitor,
+        &mut progress_event.progress,
+    )?
+    .is_break()
+    {
+        return Ok(Completion::Aborted);
     }
-    Ok(())
+    Ok(Completion::Finished)
 }
 
 #[cfg(test)]

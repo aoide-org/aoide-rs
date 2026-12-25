@@ -140,8 +140,7 @@ pub fn visit_directories<
         &mut directory_visitor,
         &mut report_progress_fn,
     )
-    .map(|progress_event| {
-        let (outcome, elapsed) = progress_event.finish_and_report(&mut report_progress_fn);
+    .map(|(outcome, elapsed)| {
         log::info!(
             "Finding {num_untracked_dir_entries} untracked directory entries in \
              '{root_file_path}' took {elapsed_secs} s",

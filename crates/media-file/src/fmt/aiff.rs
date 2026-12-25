@@ -10,7 +10,7 @@ use crate::{
     Error, Result,
     io::{
         export::ExportTrackConfig,
-        import::{ImportTrackConfig, ImportTrackFlags, Importer},
+        import::{ImportTrackConfig, Importer},
     },
 };
 
@@ -23,12 +23,7 @@ pub(crate) fn import_file_into_track(
     track: &mut Track,
 ) {
     // Pre-processing
-    let import = config
-        .flags
-        .contains(ImportTrackFlags::METADATA)
-        .then(|| aiff_file.id3v2())
-        .flatten()
-        .map(|tag| id3v2::Import::build(importer, config, tag));
+    let import = id3v2::Import::build(importer, config, aiff_file.id3v2());
 
     // Import generic metadata
     let tagged_file = aiff_file.into();

@@ -236,15 +236,8 @@ where
         }
         if *decode_gigtags {
             let mut tags_map: TagsMap<'static> = track.tags.untie().into();
-            if let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_GROUPING) {
-                let decoded_gig_tags =
-                    aoide_media_file::util::gigtag::import_from_faceted_tags(faceted_tags);
-                tags_map.merge(decoded_gig_tags);
-            }
-            if let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_COMMENT) {
-                let decoded_gig_tags =
-                    aoide_media_file::util::gigtag::import_from_faceted_tags(faceted_tags);
-                tags_map.merge(decoded_gig_tags);
+            for facet_id in [FACET_ID_GROUPING, FACET_ID_COMMENT] {
+                aoide_media_file::util::gigtag::decode_faceted_tags(&mut tags_map, facet_id);
             }
             track.tags = tags_map.canonicalize_into();
         }

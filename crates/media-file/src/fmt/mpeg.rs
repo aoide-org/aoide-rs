@@ -7,7 +7,7 @@ use aoide_core::{media::artwork::EditEmbeddedArtworkImage, track::Track};
 
 use crate::io::{
     export::ExportTrackConfig,
-    import::{ImportTrackConfig, ImportTrackFlags, Importer},
+    import::{ImportTrackConfig, Importer},
 };
 
 use super::id3v2;
@@ -19,12 +19,7 @@ pub(crate) fn import_file_into_track(
     track: &mut Track,
 ) {
     // Pre-processing
-    let import = config
-        .flags
-        .contains(ImportTrackFlags::METADATA)
-        .then(|| mpeg_file.id3v2())
-        .flatten()
-        .map(|tag| id3v2::Import::build(importer, config, tag));
+    let import = id3v2::Import::build(importer, config, mpeg_file.id3v2());
 
     // Import generic metadata
     let tagged_file = mpeg_file.into();

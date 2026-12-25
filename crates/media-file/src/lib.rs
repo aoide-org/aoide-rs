@@ -22,9 +22,6 @@ pub enum Error {
     #[error("unsupported content type")]
     UnsupportedContentType(Mime),
 
-    #[error("unsupported import options")]
-    UnsupportedImportOptions,
-
     #[error(transparent)]
     Io(#[from] IoError),
 
@@ -75,8 +72,4 @@ impl From<ArtworkImageError> for crate::Error {
             ArtworkImageError::Other(err) => Self::Metadata(err),
         }
     }
-}
-
-pub mod prelude {
-    pub use super::{Error, Result};
 }

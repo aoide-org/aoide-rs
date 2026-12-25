@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::{
-    ffi::OsStr,
     fs::{File, OpenOptions},
-    io::Seek as _,
+    io::{BufReader, Seek as _},
     path::Path,
 };
 
@@ -67,11 +66,6 @@ impl Default for ExportTrackConfig {
     }
 }
 
-#[must_use]
-fn file_extension_str(path: &Path) -> Option<&str> {
-    path.extension().and_then(OsStr::to_str)
-}
-
 pub fn export_track_to_file_path(
     path: &Path,
     config: &ExportTrackConfig,
@@ -80,15 +74,16 @@ pub fn export_track_to_file_path(
 ) -> Result<()> {
     // Existing tags must be read before they could be replaced.
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let file_type = if let Some(file_type) = file_extension_str(path).and_then(FileType::from_ext) {
+    let file_type = if let Some(file_type) = FileType::from_path(path) {
         file_type
     } else {
-        let probe = Probe::new(file.try_clone()?)
+        let file_type = Probe::new(BufReader::new(&mut file))
             .options(probe_options())
-            .guess_file_type()?;
+            .guess_file_type()?
+            .file_type();
         // Ensure that the file could be read again.
         file.rewind()?;
-        let Some(file_type) = probe.file_type() else {
+        let Some(file_type) = file_type else {
             log::debug!(
                 "Skipping export of track {media_source_content_link:?}: {config:?}",
                 media_source_content_link = track.media_source.content.link
@@ -119,48 +114,59 @@ pub fn export_track_to_file_with_type(
     // Both reading and saving require the file cursor to be at the beginning.
     file.rewind()?;
     match file_type {
-        FileType::Aiff => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::aiff::export_track_to_file_id3v2,
-        ),
-        FileType::Flac => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::flac::export_track_to_file_vorbis_comments,
-        ),
-        FileType::Mp4 => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::mp4::export_track_to_file_ilst,
-        ),
-        FileType::Mpeg => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::mpeg::export_track_to_file_id3v2,
-        ),
-        FileType::Opus => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::ogg::export_track_to_file::<OpusFile>,
-        ),
-        FileType::Vorbis => export_track_to_file_with(
-            file,
-            config,
-            track,
-            edit_embedded_artwork_image,
-            crate::fmt::ogg::export_track_to_file::<VorbisFile>,
-        ),
+        FileType::Aiff => edit_file(file, |audio_file| {
+            crate::fmt::aiff::export_track_to_file_id3v2(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            )
+        }),
+        FileType::Flac => edit_file(file, |audio_file| {
+            crate::fmt::flac::export_track_to_file_vorbis_comments(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            );
+            Ok(())
+        }),
+        FileType::Mp4 => edit_file(file, |audio_file| {
+            crate::fmt::mp4::export_track_to_file_ilst(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            );
+            Ok(())
+        }),
+        FileType::Mpeg => edit_file(file, |audio_file| {
+            crate::fmt::mpeg::export_track_to_file_id3v2(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            );
+            Ok(())
+        }),
+        FileType::Opus => edit_file(file, |audio_file| {
+            crate::fmt::ogg::export_track_to_file::<OpusFile>(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            );
+            Ok(())
+        }),
+        FileType::Vorbis => edit_file(file, |audio_file| {
+            crate::fmt::ogg::export_track_to_file::<VorbisFile>(
+                audio_file,
+                config,
+                track,
+                edit_embedded_artwork_image,
+            );
+            Ok(())
+        }),
         _ => {
             log::debug!(
                 "Skipping export of track {media_source_content_link:?}: {config:?}",
@@ -173,39 +179,12 @@ pub fn export_track_to_file_with_type(
     }
 }
 
-/// The result of either an infallible or a fallible export function.
-trait ExportTrackToFileResult {
-    fn into_result(self) -> Result<()>;
-}
-
-impl ExportTrackToFileResult for () {
-    fn into_result(self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl ExportTrackToFileResult for Result<()> {
-    fn into_result(self) -> Result<()> {
-        self
-    }
-}
-
-type ExportTrackToFileFn<F, R> =
-    fn(&mut F, &ExportTrackConfig, &mut Track, Option<EditEmbeddedArtworkImage>) -> R;
-
-/// Read the file, export the track metadata into it, and save it.
+/// Read the file, edit the metadata, and save it.
 ///
 /// The file cursor must be at the beginning.
-fn export_track_to_file_with<F: AudioFile, R: ExportTrackToFileResult>(
-    file: &mut File,
-    config: &ExportTrackConfig,
-    track: &mut Track,
-    edit_embedded_artwork_image: Option<EditEmbeddedArtworkImage>,
-    export_track_to_file: ExportTrackToFileFn<F, R>,
-) -> Result<()> {
-    let mut audio_file = F::read_from(file, parse_options())?;
-    export_track_to_file(&mut audio_file, config, track, edit_embedded_artwork_image)
-        .into_result()?;
+fn edit_file<F: AudioFile>(file: &mut File, edit: impl FnOnce(&mut F) -> Result<()>) -> Result<()> {
+    let mut audio_file = F::read_from(&mut BufReader::new(&mut *file), parse_options())?;
+    edit(&mut audio_file)?;
     file.rewind()?;
     audio_file.save_to(file, Default::default())?;
     Ok(())
@@ -221,19 +200,13 @@ pub enum FilteredActorNames<'a> {
 impl<'a> FilteredActorNames<'a> {
     #[must_use]
     pub fn filter(
-        actors: impl IntoIterator<Item = &'a Actor> + Clone,
+        actors: impl Iterator<Item = &'a Actor> + Clone,
         role: ActorRole,
         kind: ActorKind,
     ) -> Option<Self> {
         match kind {
             ActorKind::Summary => {
-                // At most a single summary actor
-                debug_assert!(
-                    Actors::filter_kind_role(actors.clone(), ActorKind::Summary, role).count() <= 1
-                );
-                if let Some(summary_actor) =
-                    Actors::filter_kind_role(actors.clone(), ActorKind::Summary, role).next()
-                {
+                if let Some(summary_actor) = Actors::summary_actor(actors.clone(), role) {
                     Some(Self::Summary(summary_actor.name.as_str()))
                 } else {
                     // Fallback: Individual actors
@@ -252,13 +225,7 @@ impl<'a> FilteredActorNames<'a> {
                 }
             }
             ActorKind::Sorting => {
-                // At most a single sorting actor
-                debug_assert!(
-                    Actors::filter_kind_role(actors.clone(), ActorKind::Sorting, role).count() <= 1
-                );
-                Actors::filter_kind_role(actors, ActorKind::Sorting, role)
-                    .next()
-                    .map(|actor| Self::Sorting(actor.name.as_str()))
+                Actors::sort_actor(actors, role).map(|actor| Self::Sorting(actor.name.as_str()))
             }
         }
     }

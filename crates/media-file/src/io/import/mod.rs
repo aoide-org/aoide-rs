@@ -13,6 +13,7 @@ use lofty::{
     file::{AudioFile, FileType},
     ogg::{OpusFile, VorbisFile},
     probe::Probe,
+    tag::ItemKey,
 };
 use mime::Mime;
 use nonicle::{Canonical, CanonicalizeInto as _};
@@ -91,23 +92,12 @@ bitflags! {
 
 impl ImportTrackFlags {
     #[must_use]
-    pub const fn is_valid(self) -> bool {
-        Self::all().contains(self)
-    }
-
-    #[must_use]
     pub fn new_artwork_digest(self) -> MediaDigest {
         if self.contains(Self::METADATA_EMBEDDED_ARTWORK_DIGEST) {
             MediaDigest::new()
         } else {
             MediaDigest::void()
         }
-    }
-}
-
-impl Default for ImportTrackFlags {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 
@@ -168,10 +158,6 @@ impl ImportTrack {
     }
 }
 
-pub trait Reader: Read + Seek + 'static {}
-
-impl<T> Reader for T where T: Read + Seek + 'static {}
-
 /// Recoverable errors and warnings
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Issues {
@@ -211,8 +197,8 @@ impl Issues {
     }
 }
 
-pub fn import_into_track(
-    reader: &mut Box<dyn Reader>,
+pub fn import_into_track<R: Read + Seek>(
+    reader: R,
     config: &ImportTrackConfig,
     track: &mut Track,
 ) -> Result<Issues> {
@@ -374,13 +360,13 @@ impl Importer {
     #[must_use]
     pub(crate) fn import_year_tag_from_field(
         &mut self,
-        field: &str,
+        item_key: ItemKey,
         input: &str,
     ) -> Option<DateOrDateTime> {
         let parsed = parse_year_tag(input);
         if parsed.is_none() {
             self.issues.messages.push(format!(
-                "Failed to parse year tag from input '{input}' in field '{field}'"
+                "Failed to parse year tag from input '{input}' in field '{item_key:?}'"
             ));
         }
         parsed
@@ -405,7 +391,6 @@ impl Importer {
     }
 
     #[must_use]
-    #[expect(unstable_name_collisions, reason = "Usage of intersperse().")]
     pub(crate) fn finish_import_of_actors(
         &mut self,
         scope: TrackScope,
@@ -420,13 +405,12 @@ impl Importer {
                 scope = scope.message_str(),
             ));
         }
-        let mut roles = actors
+        // Actors are ordered by role.
+        let roles = actors
             .iter()
             .map(|actor| actor.role)
             .dedup()
             .collect::<Vec<_>>();
-        roles.sort_unstable();
-        roles.dedup();
         for role in roles {
             if Actors::summary_actor(actors.iter(), role).is_some() {
                 // Summary actor for this role is present.
@@ -437,8 +421,7 @@ impl Importer {
             let summary_name =
                 Actors::filter_kind_role(actors.iter(), actor::Kind::Individual, role)
                     .map(|actor| actor.name.as_str())
-                    .intersperse(", ")
-                    .collect::<String>();
+                    .join(", ");
             if summary_name.is_empty() {
                 continue;
             }
@@ -547,26 +530,17 @@ impl Importer {
         faceted_tag_mapping_config: &FacetedTagMappingConfig,
         facet_key: impl AsRef<str> + Into<TagFacetKey>,
         label_values: impl IntoIterator<Item = Cow<'a, str>>,
-    ) -> usize {
+    ) {
         let tag_mapping_config = faceted_tag_mapping_config.get(facet_key.as_ref());
-        let mut total_import_count = 0;
         let mut plain_tags = Vec::with_capacity(8);
         let mut next_score_value = PlainTag::DEFAULT_SCORE.value();
         for label_value in label_values {
-            total_import_count += self.import_plain_tags_from_joined_label_value(
+            self.import_plain_tags_from_joined_label_value(
                 tag_mapping_config,
                 &mut next_score_value,
                 &mut plain_tags,
                 label_value,
             );
-        }
-        let count = plain_tags.len();
-        if count < total_import_count {
-            self.issues.add_message(format!(
-                "Discarded {duplicate_count} duplicate tag labels for facet \"{facet_key}\"",
-                facet_key = facet_key.as_ref(),
-                duplicate_count = total_import_count - count,
-            ));
         }
         if !matches!(
             tags_map.all_tag_labels_equal(&facet_key, &plain_tags),
@@ -574,7 +548,6 @@ impl Importer {
         ) {
             tags_map.replace(facet_key, plain_tags);
         }
-        count
     }
 
     pub(crate) fn import_plain_tags_from_joined_label_value<'a>(
@@ -583,51 +556,40 @@ impl Importer {
         next_score_value: &mut ScoreValue,
         plain_tags: &mut Vec<PlainTag<'a>>,
         joined_label_value: impl Into<Cow<'a, str>>,
-    ) -> usize {
-        if let Some(joined_label) = TagLabel::clamp_from(joined_label_value) {
-            debug_assert!(!joined_label.is_empty());
-            let mut import_count = 0;
-            if let Some(tag_mapping_config) = tag_mapping_config
-                && !tag_mapping_config.label_separator.is_empty()
-            {
-                for split in joined_label
-                    .as_str()
-                    .split(&tag_mapping_config.label_separator)
-                {
-                    let label = TagLabel::clamp_from(split).map(TagLabel::into_owned);
-                    match try_import_plain_tag(label, *next_score_value) {
-                        Ok(plain_tag) => {
-                            plain_tags.push(plain_tag);
-                            import_count += 1;
-                            *next_score_value =
-                                tag_mapping_config.next_score_value(*next_score_value);
-                        }
-                        Err(plain_tag) => {
-                            self.add_issue(format!("Failed to import plain tag: {plain_tag:?}"));
-                        }
-                    }
-                }
-            }
-            if import_count == 0 {
-                // Try to import the whole string as a single tag label
-                match try_import_plain_tag(joined_label, *next_score_value) {
-                    Ok(plain_tag) => {
-                        plain_tags.push(plain_tag);
-                        import_count += 1;
-                        if let Some(tag_mapping_config) = tag_mapping_config {
-                            *next_score_value =
-                                tag_mapping_config.next_score_value(*next_score_value);
-                        }
-                    }
-                    Err(plain_tag) => {
-                        self.add_issue(format!("Failed to import plain tag: {plain_tag:?}"));
-                    }
-                }
-            }
-            import_count
-        } else {
+    ) {
+        let Some(joined_label) = TagLabel::clamp_from(joined_label_value) else {
             log::debug!("Skipping empty tag label");
-            0
+            return;
+        };
+        debug_assert!(!joined_label.is_empty());
+        let mut import_plain_tag =
+            |label: Option<TagLabel<'a>>| match try_import_plain_tag(label, *next_score_value) {
+                Ok(plain_tag) => {
+                    plain_tags.push(plain_tag);
+                    if let Some(tag_mapping_config) = tag_mapping_config {
+                        *next_score_value = tag_mapping_config.next_score_value(*next_score_value);
+                    }
+                    true
+                }
+                Err(plain_tag) => {
+                    self.add_issue(format!("Failed to import plain tag: {plain_tag:?}"));
+                    false
+                }
+            };
+        let mut imported = false;
+        if let Some(tag_mapping_config) = tag_mapping_config
+            && !tag_mapping_config.label_separator.is_empty()
+        {
+            for split in joined_label
+                .as_str()
+                .split(&tag_mapping_config.label_separator)
+            {
+                imported |= import_plain_tag(TagLabel::clamp_from(split).map(TagLabel::into_owned));
+            }
+        }
+        if !imported {
+            // Try to import the whole string as a single tag label
+            import_plain_tag(Some(joined_label));
         }
     }
 }

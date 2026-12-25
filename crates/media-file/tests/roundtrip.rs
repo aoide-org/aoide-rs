@@ -33,7 +33,7 @@ use aoide_core::{
 };
 use aoide_media_file::io::{
     export::{ExportTrackConfig, export_track_to_file_with_type},
-    import::{ImportTrack, ImportTrackConfig, Reader, import_into_track},
+    import::{ImportTrack, ImportTrackConfig, import_into_track},
 };
 use lofty::file::FileType;
 use mime::Mime;
@@ -138,9 +138,8 @@ fn import_track(
         rev: None,
     };
     let mut track = import_track.with_content(content_link, test_file.content_type());
-    let file = Box::new(File::open(path).unwrap());
-    let mut reader: Box<dyn Reader> = Box::new(BufReader::new(file));
-    let issues = import_into_track(&mut reader, config, &mut track).unwrap();
+    let file = File::open(path).unwrap();
+    let issues = import_into_track(BufReader::new(file), config, &mut track).unwrap();
     assert!(issues.is_empty(), "import issues: {issues:?}");
     track
 }

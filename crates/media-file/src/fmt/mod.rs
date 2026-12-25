@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    fmt,
     io::{Read, Seek},
     ops::Not as _,
 };
@@ -40,19 +41,19 @@ use aoide_core::{
     music::tempo::TempoBpm,
     track::{
         AdvisoryRating, Track,
-        actor::{Kind as ActorKind, Role as ActorRole},
+        actor::{Actor, Kind as ActorKind, Role as ActorRole},
         album::Kind as AlbumKind,
         index::Index,
-        metric::MetricsFlags,
+        metric::{Metrics, MetricsFlags},
         tag::{
             FACET_ID_COMMENT, FACET_ID_DESCRIPTION, FACET_ID_GENRE, FACET_ID_GROUPING,
             FACET_ID_ISRC, FACET_ID_MBID_ARTIST, FACET_ID_MBID_RECORDING, FACET_ID_MBID_RELEASE,
             FACET_ID_MBID_RELEASE_ARTIST, FACET_ID_MBID_RELEASE_GROUP, FACET_ID_MBID_TRACK,
             FACET_ID_MBID_WORK, FACET_ID_MOOD, FACET_ID_XID,
         },
-        title::{Kind as TitleKind, Titles},
+        title::{Kind as TitleKind, Title, Titles},
     },
-    util::string::trimmed_non_empty_from,
+    util::{clock::DateOrDateTime, string::trimmed_non_empty_from},
 };
 
 use crate::{
@@ -107,20 +108,70 @@ const DEFAULT_FILE_TAG_MAPPING: [(&TagFacetId, ItemKey); 14] = [
     (FACET_ID_XID, ItemKey::AppleXid),
 ];
 
+/// All track actors that could be stored as native file tags.
+///
+/// The entries of each role must be contiguous, starting with the
+/// summary actor.
+const TRACK_ACTOR_MAPPING: [(ItemKey, ActorKind, ActorRole); 16] = [
+    (ItemKey::TrackArtist, ActorKind::Summary, ActorRole::Artist),
+    (
+        ItemKey::TrackArtists,
+        ActorKind::Individual,
+        ActorRole::Artist,
+    ),
+    (
+        ItemKey::TrackArtistSortOrder,
+        ActorKind::Sorting,
+        ActorRole::Artist,
+    ),
+    (ItemKey::Arranger, ActorKind::Summary, ActorRole::Arranger),
+    (ItemKey::Composer, ActorKind::Summary, ActorRole::Composer),
+    (
+        ItemKey::ComposerSortOrder,
+        ActorKind::Sorting,
+        ActorRole::Composer,
+    ),
+    (ItemKey::Conductor, ActorKind::Summary, ActorRole::Conductor),
+    (ItemKey::Director, ActorKind::Summary, ActorRole::Director),
+    (ItemKey::Engineer, ActorKind::Summary, ActorRole::Engineer),
+    (ItemKey::MixDj, ActorKind::Summary, ActorRole::MixDj),
+    (
+        ItemKey::MixEngineer,
+        ActorKind::Summary,
+        ActorRole::MixEngineer,
+    ),
+    (ItemKey::Lyricist, ActorKind::Summary, ActorRole::Lyricist),
+    (ItemKey::Performer, ActorKind::Summary, ActorRole::Performer),
+    (ItemKey::Producer, ActorKind::Summary, ActorRole::Producer),
+    (ItemKey::Remixer, ActorKind::Summary, ActorRole::Remixer),
+    (ItemKey::Writer, ActorKind::Summary, ActorRole::Writer),
+];
+
+/// All album actors that could be stored as native file tags.
+///
+/// See also: [`TRACK_ACTOR_MAPPING`]
+const ALBUM_ACTOR_MAPPING: [(ItemKey, ActorKind, ActorRole); 3] = [
+    (ItemKey::AlbumArtist, ActorKind::Summary, ActorRole::Artist),
+    (
+        ItemKey::AlbumArtists,
+        ActorKind::Individual,
+        ActorRole::Artist,
+    ),
+    (
+        ItemKey::AlbumArtistSortOrder,
+        ActorKind::Sorting,
+        ActorRole::Artist,
+    ),
+];
+
 #[cfg(feature = "gigtag")]
 fn file_tag_facets_without(
     excluded_facet_id: &TagFacetId,
 ) -> impl Iterator<Item = &TagFacetId> + Clone + '_ {
     DEFAULT_FILE_TAG_MAPPING
         .iter()
-        .copied()
-        .filter_map(move |(facet_id, _)| {
-            if facet_id == excluded_facet_id {
-                None
-            } else {
-                Some(facet_id)
-            }
-        })
+        .map(|(facet_id, _)| *facet_id)
+        .filter(move |facet_id| *facet_id != excluded_facet_id)
 }
 
 #[cfg(feature = "gigtag")]
@@ -128,7 +179,7 @@ pub fn encode_gig_tags(
     tags: &mut Canonical<Tags<'_>>,
     encoded_tags: &mut Vec<PlainTag<'_>>,
     facet_id: &TagFacetId,
-) -> std::fmt::Result {
+) -> fmt::Result {
     use nonicle::Canonical;
 
     let mut remaining_tags = std::mem::take(tags).untie();
@@ -241,44 +292,23 @@ pub(crate) fn ensure_content_type(track: &Track, file_type: FileType) -> Result<
 
 #[must_use]
 pub(crate) fn find_embedded_artwork_image(tag: &Tag) -> Option<(ApicType, &str, &[u8])> {
-    tag.pictures()
+    const PREFERRED_PICTURE_TYPES: [PictureType; 4] = [
+        PictureType::CoverFront,
+        PictureType::Media,
+        PictureType::Leaflet,
+        PictureType::Other,
+    ];
+    let pictures = tag.pictures();
+    PREFERRED_PICTURE_TYPES
         .iter()
-        .filter_map(|p| {
-            if p.pic_type() == PictureType::CoverFront {
-                Some((ApicType::CoverFront, p))
-            } else {
-                None
-            }
-        })
-        .chain(tag.pictures().iter().filter_map(|p| {
-            if p.pic_type() == PictureType::Media {
-                Some((ApicType::Media, p))
-            } else {
-                None
-            }
-        }))
-        .chain(tag.pictures().iter().filter_map(|p| {
-            if p.pic_type() == PictureType::Leaflet {
-                Some((ApicType::Leaflet, p))
-            } else {
-                None
-            }
-        }))
-        .chain(tag.pictures().iter().filter_map(|p| {
-            if p.pic_type() == PictureType::Other {
-                Some((ApicType::Other, p))
-            } else {
-                None
-            }
-        }))
+        .flat_map(|pic_type| pictures.iter().filter(move |p| p.pic_type() == *pic_type))
         // otherwise take the first picture that could be parsed
-        .chain(tag.pictures().iter().map(|p| {
-            (
-                apic_type_from_picture_type(p.pic_type()).unwrap_or(ApicType::Other),
-                p,
-            )
-        }))
-        .find_map(|(apic_type, p)| Some((apic_type, p.mime_type()?.as_str(), p.data())))
+        .chain(pictures)
+        .find_map(|p| {
+            let mime_type = p.mime_type()?.as_str();
+            let apic_type = apic_type_from_picture_type(p.pic_type()).unwrap_or(ApicType::Other);
+            Some((apic_type, mime_type, p.data()))
+        })
 }
 
 /// Load the embedded artwork image that would be imported.
@@ -320,17 +350,17 @@ fn reuse_unchanged_embedded_artwork(
     if old_image.apic_type != apic_type || old_image.data_size != image_data.len() as u64 {
         return None;
     }
+    // The media type of the old artwork is either parsed from the same hint
+    // or guessed from the image data if parsing failed. Only reuse it in the
+    // former case to avoid any deviation.
+    if mime_type.parse::<mime::Mime>().ok()? != old_image.media_type {
+        return None;
+    }
     // Digests are not available if disabled.
     let digest = media_digest
         .digest_content_data(image_data)
         .finalize_reset()?;
     if old_image.digest != Some(digest) {
-        return None;
-    }
-    // The media type of the old artwork is either parsed from the same hint
-    // or guessed from the image data if parsing failed. Only reuse it in the
-    // former case to avoid any deviation.
-    if mime_type.parse::<mime::Mime>().ok()? != old_image.media_type {
         return None;
     }
     old_artwork.cloned()
@@ -494,6 +524,53 @@ fn tag_take_strings(tag: &mut Tag, key: ItemKey) -> impl Iterator<Item = String>
         .filter_map(|item| item.into_value().into_string())
 }
 
+fn take_title(tag: &mut Tag, key: ItemKey, kind: TitleKind) -> Option<Title> {
+    tag_take_strings(tag, key).find_map(|name| ingest_title_from(name, kind))
+}
+
+fn take_actors(tag: &mut Tag, mapping: &[(ItemKey, ActorKind, ActorRole)]) -> Vec<Actor> {
+    let mut actors = Vec::with_capacity(8);
+    for (key, kind, role) in mapping {
+        for name in tag_take_strings(tag, *key) {
+            push_next_actor(&mut actors, name, *kind, *role);
+        }
+    }
+    actors
+}
+
+fn take_non_empty_string(tag: &mut Tag, key: ItemKey) -> Option<String> {
+    tag_take_strings(tag, key)
+        .find_map(trimmed_non_empty_from)
+        .map(Cow::into_owned)
+}
+
+fn take_date(importer: &mut Importer, tag: &mut Tag, key: ItemKey) -> Option<DateOrDateTime> {
+    tag_take_strings(tag, key).find_map(|input| importer.import_year_tag_from_field(key, &input))
+}
+
+/// Replace a value and log if an existing, non-default value changes.
+fn replace_value<T>(what: &str, old: &mut T, new: T)
+where
+    T: Default + PartialEq + fmt::Debug,
+{
+    if *old != T::default() && *old != new {
+        log::debug!("Replacing {what}: {old:?} -> {new:?}");
+    }
+    *old = new;
+}
+
+fn replace_tempo_bpm(metrics: &mut Metrics, new_tempo_bpm: TempoBpm, is_integer: bool) {
+    if let Some(old_tempo_bpm) = metrics.tempo_bpm
+        && old_tempo_bpm != new_tempo_bpm
+    {
+        log::debug!("Replacing tempo: {old_tempo_bpm} -> {new_tempo_bpm}");
+    }
+    metrics.tempo_bpm = Some(new_tempo_bpm);
+    metrics
+        .flags
+        .set(MetricsFlags::TEMPO_BPM_INTEGER, is_integer);
+}
+
 /// Import the audio properties of the file and the related, optional tag items
 fn import_audio_content_into_track(
     importer: &mut Importer,
@@ -585,18 +662,7 @@ pub(crate) fn import_file_tag_into_track(
             // a more precise, fractional bpm from another tag field.
             continue;
         }
-        let old_tempo_bpm = &mut track.metrics.tempo_bpm;
-        let new_tempo_bpm = TempoBpm::from(imported_tempo_bpm);
-        if let Some(old_tempo_bpm) = old_tempo_bpm
-            && *old_tempo_bpm != new_tempo_bpm
-        {
-            log::debug!("Replacing tempo: {old_tempo_bpm} -> {new_tempo_bpm}");
-        }
-        *old_tempo_bpm = Some(new_tempo_bpm);
-        track
-            .metrics
-            .flags
-            .set(MetricsFlags::TEMPO_BPM_INTEGER, is_integer);
+        replace_tempo_bpm(&mut track.metrics, imported_tempo_bpm.into(), is_integer);
         if !is_integer {
             // Abort after importing the first fractional bpm
             break;
@@ -620,238 +686,59 @@ pub(crate) fn import_file_tag_into_track(
 
     // Track titles
     let mut track_titles = Vec::with_capacity(4);
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::TrackTitle)
-        .find_map(|name| ingest_title_from(name, TitleKind::Main))
-    {
-        track_titles.push(title);
+    for (key, kind) in [
+        (ItemKey::TrackTitle, TitleKind::Main),
+        (ItemKey::TrackTitleSortOrder, TitleKind::Sorting),
+        (ItemKey::TrackSubtitle, TitleKind::Sub),
+        (ItemKey::Movement, TitleKind::Movement),
+    ] {
+        track_titles.extend(take_title(&mut tag, key, kind));
     }
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::TrackTitleSortOrder)
-        .find_map(|name| ingest_title_from(name, TitleKind::Sorting))
-    {
-        track_titles.push(title);
-    }
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::TrackSubtitle)
-        .find_map(|name| ingest_title_from(name, TitleKind::Sub))
-    {
-        track_titles.push(title);
-    }
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::Movement)
-        .find_map(|name| ingest_title_from(name, TitleKind::Movement))
-    {
-        track_titles.push(title);
-    }
-    let primary_work_title = tag_take_strings(&mut tag, compatibility.primary_work)
-        .find_map(|name| ingest_title_from(name, TitleKind::Work));
-    if let Some(work_title) = primary_work_title.or_else(|| {
-        compatibility.secondary_work.and_then(|secondary_work| {
-            tag_take_strings(&mut tag, secondary_work)
-                .find_map(|name| ingest_title_from(name, TitleKind::Work))
-        })
-    }) {
-        track_titles.push(work_title);
-    }
-    let new_track_titles = importer.finish_import_of_titles(TrackScope::Track, track_titles);
-    let old_track_titles = &mut track.titles;
-    if !old_track_titles.is_empty() && *old_track_titles != new_track_titles {
-        log::debug!("Replacing track titles: {old_track_titles:?} -> {new_track_titles:?}");
-    }
-    *old_track_titles = new_track_titles;
+    track_titles.extend(
+        take_title(&mut tag, compatibility.primary_work, TitleKind::Work).or_else(|| {
+            compatibility
+                .secondary_work
+                .and_then(|secondary_work| take_title(&mut tag, secondary_work, TitleKind::Work))
+        }),
+    );
+    replace_value(
+        "track titles",
+        &mut track.titles,
+        importer.finish_import_of_titles(TrackScope::Track, track_titles),
+    );
 
     // Track actors
-    let mut track_actors = Vec::with_capacity(8);
-    for name in tag_take_strings(&mut tag, ItemKey::TrackArtist) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            ActorKind::Summary,
-            ActorRole::Artist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::TrackArtists) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            ActorKind::Individual,
-            ActorRole::Artist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::TrackArtistSortOrder) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            ActorKind::Sorting,
-            ActorRole::Artist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Arranger) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Arranger,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Composer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Composer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::ComposerSortOrder) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            ActorKind::Sorting,
-            ActorRole::Composer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Conductor) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Conductor,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Director) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Director,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Engineer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Engineer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Lyricist) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Lyricist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::MixDj) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::MixDj,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::MixEngineer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::MixEngineer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Performer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Performer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Producer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Producer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Remixer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Remixer,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::Writer) {
-        push_next_actor(
-            &mut track_actors,
-            name,
-            Default::default(),
-            ActorRole::Writer,
-        );
-    }
-    let new_track_actors = importer.finish_import_of_actors(TrackScope::Track, track_actors);
-    let old_track_actors = &mut track.actors;
-    if !old_track_actors.is_empty() && *old_track_actors != new_track_actors {
-        log::debug!("Replacing track actors: {old_track_actors:?} -> {new_track_actors:?}");
-    }
-    *old_track_actors = new_track_actors;
+    let track_actors = take_actors(&mut tag, &TRACK_ACTOR_MAPPING);
+    replace_value(
+        "track actors",
+        &mut track.actors,
+        importer.finish_import_of_actors(TrackScope::Track, track_actors),
+    );
 
     let mut album = std::mem::take(&mut track.album).untie();
 
     // Album titles
-    let mut album_titles = Vec::with_capacity(1);
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::AlbumTitle)
-        .find_map(|name| ingest_title_from(name, TitleKind::Main))
-    {
-        album_titles.push(title);
+    let mut album_titles = Vec::with_capacity(3);
+    for (key, kind) in [
+        (ItemKey::AlbumTitle, TitleKind::Main),
+        (ItemKey::SetSubtitle, TitleKind::Sub),
+        (ItemKey::AlbumTitleSortOrder, TitleKind::Sorting),
+    ] {
+        album_titles.extend(take_title(&mut tag, key, kind));
     }
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::SetSubtitle)
-        .find_map(|name| ingest_title_from(name, TitleKind::Sub))
-    {
-        album_titles.push(title);
-    }
-    if let Some(title) = tag_take_strings(&mut tag, ItemKey::AlbumTitleSortOrder)
-        .find_map(|name| ingest_title_from(name, TitleKind::Sorting))
-    {
-        album_titles.push(title);
-    }
-    let new_album_titles = importer.finish_import_of_titles(TrackScope::Album, album_titles);
-    let old_album_titles = &mut album.titles;
-    if !old_album_titles.is_empty() && *old_album_titles != new_album_titles {
-        log::debug!("Replacing album titles: {old_album_titles:?} -> {new_album_titles:?}");
-    }
-    *old_album_titles = new_album_titles;
+    replace_value(
+        "album titles",
+        &mut album.titles,
+        importer.finish_import_of_titles(TrackScope::Album, album_titles),
+    );
 
     // Album actors
-    let mut album_actors = Vec::with_capacity(4);
-    for name in tag_take_strings(&mut tag, ItemKey::AlbumArtist) {
-        push_next_actor(
-            &mut album_actors,
-            name,
-            ActorKind::Summary,
-            ActorRole::Artist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::AlbumArtists) {
-        push_next_actor(
-            &mut album_actors,
-            name,
-            ActorKind::Individual,
-            ActorRole::Artist,
-        );
-    }
-    for name in tag_take_strings(&mut tag, ItemKey::AlbumArtistSortOrder) {
-        push_next_actor(
-            &mut album_actors,
-            name,
-            ActorKind::Sorting,
-            ActorRole::Artist,
-        );
-    }
-    let new_album_actors = importer.finish_import_of_actors(TrackScope::Album, album_actors);
-    let old_album_actors = &mut album.actors;
-    if !old_album_actors.is_empty() && *old_album_actors != new_album_actors {
-        log::debug!("Replacing album actors: {old_album_actors:?} -> {new_album_actors:?}");
-    }
-    *old_album_actors = new_album_actors;
+    let album_actors = take_actors(&mut tag, &ALBUM_ACTOR_MAPPING);
+    replace_value(
+        "album actors",
+        &mut album.actors,
+        importer.finish_import_of_actors(TrackScope::Album, album_actors),
+    );
 
     if let Some(item) = tag.take(ItemKey::FlagCompilation).next() {
         if let Some(kind) =
@@ -872,160 +759,75 @@ pub(crate) fn import_file_tag_into_track(
         }
     }
 
-    let new_album = Canonical::tie(album);
-    let old_album = &mut track.album;
-    if *old_album != Default::default() && *old_album != new_album {
-        log::debug!("Replacing album: {old_album:?} -> {new_album:?}");
-    }
-    *old_album = new_album;
+    track.album = Canonical::tie(album);
 
-    let new_copyright = tag_take_strings(&mut tag, ItemKey::CopyrightMessage)
-        .find_map(trimmed_non_empty_from)
-        .map(Cow::into_owned);
-    let old_copyright = &mut track.copyright;
-    if old_copyright.is_some() && *old_copyright != new_copyright {
-        log::debug!("Replacing copyright: {old_copyright:?} -> {new_copyright:?}");
-    }
-    *old_copyright = new_copyright;
-
-    let old_publisher = &mut track.publisher;
-    let mut new_publisher = tag_take_strings(&mut tag, ItemKey::Label)
-        .find_map(trimmed_non_empty_from)
-        .map(Cow::into_owned);
-    if new_publisher.is_none() {
-        new_publisher = tag_take_strings(&mut tag, ItemKey::Publisher)
-            .find_map(trimmed_non_empty_from)
-            .map(Cow::into_owned);
-    }
-    if old_publisher.is_some() && *old_publisher != new_publisher {
-        log::debug!("Replacing publisher: {old_publisher:?} -> {new_publisher:?}");
-    }
-    *old_publisher = new_publisher;
+    replace_value(
+        "copyright",
+        &mut track.copyright,
+        take_non_empty_string(&mut tag, ItemKey::CopyrightMessage),
+    );
+    replace_value(
+        "publisher",
+        &mut track.publisher,
+        take_non_empty_string(&mut tag, ItemKey::Label)
+            .or_else(|| take_non_empty_string(&mut tag, ItemKey::Publisher)),
+    );
 
     // Index pairs
     // Import both values consistently if any of them is available!
     // TODO: Verify u32 -> u16 conversions
-    let old_track_index = &mut track.indexes.track;
-    let track_number = tag
-        .track()
-        .map(TryInto::try_into)
-        .transpose()
-        .ok()
-        .flatten();
-    let track_total = tag
-        .track_total()
-        .map(TryInto::try_into)
-        .transpose()
-        .ok()
-        .flatten();
-    if track_number.is_some() || track_total.is_some() {
-        let new_track_index = Index {
-            number: track_number,
-            total: track_total,
-        };
-        if *old_track_index != Default::default() && *old_track_index != new_track_index {
-            log::debug!("Replacing track index: {old_track_index:?} -> {new_track_index:?}");
-        }
-        *old_track_index = new_track_index;
-    } else {
-        if *old_track_index != Default::default() {
-            log::debug!("Resetting track index: {old_track_index:?}");
-        }
-        *old_track_index = Default::default();
-    }
-    let old_disc_index = &mut track.indexes.disc;
-    let disc_number = tag.disk().map(TryInto::try_into).transpose().ok().flatten();
-    let disc_total = tag
-        .disk_total()
-        .map(TryInto::try_into)
-        .transpose()
-        .ok()
-        .flatten();
-    if disc_number.is_some() || disc_total.is_some() {
-        let new_disc_index = Index {
-            number: disc_number,
-            total: disc_total,
-        };
-        if *old_disc_index != Default::default() && *old_disc_index != new_disc_index {
-            log::debug!("Replacing disc index: {old_disc_index:?} -> {new_disc_index:?}");
-        }
-        *old_disc_index = new_disc_index;
-    } else {
-        if *old_disc_index != Default::default() {
-            log::debug!("Resetting disc index: {old_disc_index:?}");
-        }
-        *old_disc_index = Default::default();
-    }
-    let old_movement_index = &mut track.indexes.movement;
-    let movement_number =
-        tag.get_items(ItemKey::MovementNumber)
-            .find_map(|item| match item.value() {
-                ItemValue::Text(number) => number.parse::<u16>().ok(),
-                _ => None,
-            });
-    let movement_total =
-        tag.get_items(ItemKey::MovementTotal)
-            .find_map(|item| match item.value() {
-                ItemValue::Text(number) => number.parse::<u16>().ok(),
-                _ => None,
-            });
-    if movement_number.is_some() || movement_total.is_some() {
-        let new_movement_index = Index {
-            number: movement_number,
-            total: movement_total,
-        };
-        if *old_movement_index != Default::default() && *old_movement_index != new_movement_index {
-            log::debug!(
-                "Replacing movement index: {old_movement_index:?} -> {new_movement_index:?}"
-            );
-        }
-        *old_movement_index = new_movement_index;
-    } else {
-        if *old_movement_index != Default::default() {
-            log::debug!("Resetting movement index: {old_movement_index:?}");
-        }
-        *old_movement_index = Default::default();
-    }
+    replace_value(
+        "track index",
+        &mut track.indexes.track,
+        Index {
+            number: tag.track().and_then(|number| number.try_into().ok()),
+            total: tag.track_total().and_then(|total| total.try_into().ok()),
+        },
+    );
+    replace_value(
+        "disc index",
+        &mut track.indexes.disc,
+        Index {
+            number: tag.disk().and_then(|number| number.try_into().ok()),
+            total: tag.disk_total().and_then(|total| total.try_into().ok()),
+        },
+    );
+    replace_value(
+        "movement index",
+        &mut track.indexes.movement,
+        Index {
+            number: tag
+                .get_strings(ItemKey::MovementNumber)
+                .find_map(|number| number.parse().ok()),
+            total: tag
+                .get_strings(ItemKey::MovementTotal)
+                .find_map(|total| total.parse().ok()),
+        },
+    );
 
-    let old_recorded_at = &mut track.recorded_at;
-    let mut new_recorded_at = tag_take_strings(&mut tag, ItemKey::RecordingDate)
-        .find_map(|input| importer.import_year_tag_from_field("RecordingDate", &input));
-    if new_recorded_at.is_none() {
-        new_recorded_at = tag_take_strings(&mut tag, ItemKey::Year)
-            .find_map(|input| importer.import_year_tag_from_field("Year", &input));
-    }
-    if old_recorded_at.is_some() && *old_recorded_at != new_recorded_at {
-        log::debug!("Replacing recorded at: {old_recorded_at:?} -> {new_recorded_at:?}");
-    }
-    *old_recorded_at = new_recorded_at;
+    replace_value(
+        "recorded at",
+        &mut track.recorded_at,
+        take_date(importer, &mut tag, ItemKey::RecordingDate)
+            .or_else(|| take_date(importer, &mut tag, ItemKey::Year)),
+    );
+    replace_value(
+        "released at",
+        &mut track.released_at,
+        take_date(importer, &mut tag, ItemKey::ReleaseDate),
+    );
+    replace_value(
+        "original released at",
+        &mut track.released_orig_at,
+        take_date(importer, &mut tag, ItemKey::OriginalReleaseDate),
+    );
 
-    let old_released_at = &mut track.released_at;
-    let new_released_at = tag_take_strings(&mut tag, ItemKey::ReleaseDate)
-        .find_map(|input| importer.import_year_tag_from_field("ReleaseDate", &input));
-    if old_released_at.is_some() && *old_released_at != new_released_at {
-        log::debug!("Replacing released at: {old_released_at:?} -> {new_released_at:?}");
-    }
-    *old_released_at = new_released_at;
-
-    let old_released_orig_at = &mut track.released_orig_at;
-    let new_released_orig_at = tag_take_strings(&mut tag, ItemKey::OriginalReleaseDate)
-        .find_map(|input| importer.import_year_tag_from_field("OriginalReleaseDate", &input));
-    if old_released_orig_at.is_some() && *old_released_orig_at != new_released_orig_at {
-        log::debug!(
-            "Replacing original released at: {old_released_orig_at:?} -> {new_released_orig_at:?}"
-        );
-    }
-    *old_released_orig_at = new_released_orig_at;
-
-    let old_advisory_rating = &mut track.advisory_rating;
-    let new_advisory_rating = tag_take_strings(&mut tag, ItemKey::ParentalAdvisory)
-        .find_map(|input| input.parse::<u8>().ok().and_then(AdvisoryRating::from_repr));
-    if old_advisory_rating.is_some() && *old_advisory_rating != new_advisory_rating {
-        log::debug!(
-            "Replacing advisory rating: {old_advisory_rating:?} -> {new_advisory_rating:?}"
-        );
-    }
-    *old_advisory_rating = new_advisory_rating;
+    replace_value(
+        "advisory rating",
+        &mut track.advisory_rating,
+        tag_take_strings(&mut tag, ItemKey::ParentalAdvisory)
+            .find_map(|input| input.parse::<u8>().ok().and_then(AdvisoryRating::from_repr)),
+    );
 
     let mut tags_map: TagsMap<'static> = Default::default();
 
@@ -1050,10 +852,8 @@ pub(crate) fn import_file_tag_into_track(
 
     // Import gig tags from raw grouping tags before any other tags.
     #[cfg(feature = "gigtag")]
-    if config.flags.contains(ImportTrackFlags::GIGTAGS_CGRP)
-        && let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_GROUPING)
-    {
-        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(faceted_tags));
+    if config.flags.contains(ImportTrackFlags::GIGTAGS_CGRP) {
+        crate::util::gigtag::decode_faceted_tags(&mut tags_map, FACET_ID_GROUPING);
     }
 
     // Comment tag
@@ -1066,97 +866,36 @@ pub(crate) fn import_file_tag_into_track(
 
     // Import additional gig tags from the raw comment tag.
     #[cfg(feature = "gigtag")]
-    if config.flags.contains(ImportTrackFlags::GIGTAGS_COMM)
-        && let Some(faceted_tags) = tags_map.remove_faceted_tags(FACET_ID_COMMENT)
-    {
-        tags_map.merge(crate::util::gigtag::import_from_faceted_tags(faceted_tags));
+    if config.flags.contains(ImportTrackFlags::GIGTAGS_COMM) {
+        crate::util::gigtag::decode_faceted_tags(&mut tags_map, FACET_ID_COMMENT);
     }
 
-    // Genre tags
-    {
-        let tag_mapping_config = config.faceted_tag_mapping.get(FACET_ID_GENRE.as_str());
-        let mut next_score_value = PlainTag::DEFAULT_SCORE.value();
-        let mut plain_tags = Vec::with_capacity(8);
-        for genre in tag_take_strings(&mut tag, ItemKey::Genre) {
-            importer.import_plain_tags_from_joined_label_value(
-                tag_mapping_config,
-                &mut next_score_value,
-                &mut plain_tags,
-                genre,
-            );
-        }
-        if !matches!(
-            tags_map.all_tag_labels_equal(FACET_ID_GENRE, &plain_tags),
-            Some((_, true))
-        ) {
-            tags_map.replace(FACET_ID_GENRE, plain_tags);
-        }
+    // Remaining tags
+    // TODO: Import FACET_ID_MBID_ARTIST, FACET_ID_MBID_RELEASE_ARTIST, and
+    // FACET_ID_MBID_WORK that are only exported.
+    for (facet_id, item_key) in [
+        (FACET_ID_GENRE, ItemKey::Genre),
+        (FACET_ID_MOOD, ItemKey::Mood),
+        (FACET_ID_DESCRIPTION, ItemKey::Description),
+        (FACET_ID_ISRC, ItemKey::Isrc),
+        (FACET_ID_XID, ItemKey::AppleXid),
+        (FACET_ID_MBID_RECORDING, ItemKey::MusicBrainzRecordingId),
+        (FACET_ID_MBID_TRACK, ItemKey::MusicBrainzTrackId),
+        (FACET_ID_MBID_RELEASE, ItemKey::MusicBrainzReleaseId),
+        (
+            FACET_ID_MBID_RELEASE_GROUP,
+            ItemKey::MusicBrainzReleaseGroupId,
+        ),
+    ] {
+        importer.import_faceted_tags_from_label_values(
+            &mut tags_map,
+            &config.faceted_tag_mapping,
+            facet_id,
+            tag_take_strings(&mut tag, item_key).map(Into::into),
+        );
     }
 
-    // Mood tags
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_MOOD,
-        tag_take_strings(&mut tag, ItemKey::Mood).map(Into::into),
-    );
-
-    // Description tag
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_DESCRIPTION,
-        tag_take_strings(&mut tag, ItemKey::Description).map(Into::into),
-    );
-
-    // Isrc tag
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_ISRC,
-        tag_take_strings(&mut tag, ItemKey::Isrc).map(Into::into),
-    );
-
-    // XID tag
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_XID,
-        tag_take_strings(&mut tag, ItemKey::AppleXid).map(Into::into),
-    );
-
-    // MusicBrainz tags
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_MBID_RECORDING,
-        tag_take_strings(&mut tag, ItemKey::MusicBrainzRecordingId).map(Into::into),
-    );
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_MBID_TRACK,
-        tag_take_strings(&mut tag, ItemKey::MusicBrainzTrackId).map(Into::into),
-    );
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_MBID_RELEASE,
-        tag_take_strings(&mut tag, ItemKey::MusicBrainzReleaseId).map(Into::into),
-    );
-    importer.import_faceted_tags_from_label_values(
-        &mut tags_map,
-        &config.faceted_tag_mapping,
-        FACET_ID_MBID_RELEASE_GROUP,
-        tag_take_strings(&mut tag, ItemKey::MusicBrainzReleaseGroupId).map(Into::into),
-    );
-
-    let old_tags = &mut track.tags;
-    let new_tags = tags_map.canonicalize_into();
-    if !old_tags.is_empty() && *old_tags != new_tags {
-        log::debug!("Replacing tags: {old_tags:?} -> {new_tags:?}");
-    }
-    *old_tags = new_tags;
+    replace_value("tags", &mut track.tags, tags_map.canonicalize_into());
 
     // Artwork
     if config
@@ -1182,43 +921,56 @@ pub(crate) fn import_file_tag_into_track(
 
 #[cfg(feature = "serato-markers")]
 pub(crate) fn import_serato_tags(track: &mut Track, serato_tags: &triseratops::tag::TagContainer) {
-    let old_cues = &mut track.cues;
-    let new_cues = crate::util::serato::import_cues(serato_tags);
-    if !old_cues.is_empty() && *old_cues != new_cues {
-        log::debug!("Replacing cues from Serato tags: {old_cues:?} -> {new_cues:?}");
-    }
-    *old_cues = new_cues;
-
-    let old_color = &mut track.color;
-    let new_color = crate::util::serato::import_track_color(serato_tags);
-    if old_color.is_some() && *old_color != new_color {
-        log::debug!("Replacing color from Serato tags: {old_color:?} -> {new_color:?}");
-    }
-    *old_color = new_color;
+    replace_value(
+        "cues from Serato tags",
+        &mut track.cues,
+        crate::util::serato::import_cues(serato_tags),
+    );
+    replace_value(
+        "color from Serato tags",
+        &mut track.color,
+        crate::util::serato::import_track_color(serato_tags),
+    );
 }
 
-fn export_filtered_actor_names(
-    tag: &mut Tag,
-    item_key: ItemKey,
-    actor_names: Option<FilteredActorNames<'_>>,
-) {
-    let Some(actor_names) = actor_names else {
+/// Insert or replace the text of an item or remove it if no text is given.
+fn export_text(tag: &mut Tag, item_key: ItemKey, text: Option<String>) {
+    if let Some(text) = text {
+        tag.insert_text(item_key, text);
+    } else {
         tag.remove_key(item_key);
-        return;
-    };
-    match actor_names {
-        FilteredActorNames::Summary(name) | FilteredActorNames::Sorting(name) => {
-            tag.insert_text(item_key, name.to_owned());
+    }
+}
+
+/// Replace all items with one item per text.
+fn export_texts(tag: &mut Tag, item_key: ItemKey, texts: impl IntoIterator<Item = String>) {
+    tag.remove_key(item_key);
+    for text in texts {
+        let pushed = tag.push(TagItem::new(item_key, ItemValue::Text(text)));
+        if !pushed {
+            // Unsupported key
+            break;
         }
-        FilteredActorNames::Individual(names) => {
-            tag.remove_key(item_key);
-            for name in names {
-                let item_val = ItemValue::Text(name.to_owned());
-                let pushed = tag.push(TagItem::new(item_key, item_val));
-                if !pushed {
-                    // Unsupported key
-                    break;
-                }
+    }
+}
+
+fn export_titles(tag: &mut Tag, item_key: ItemKey, titles: &[Title], kind: TitleKind) {
+    export_texts(
+        tag,
+        item_key,
+        Titles::filter_kind(titles, kind).map(|title| title.name.clone()),
+    );
+}
+
+fn export_actors(tag: &mut Tag, mapping: &[(ItemKey, ActorKind, ActorRole)], actors: &[Actor]) {
+    for (item_key, kind, role) in mapping {
+        match FilteredActorNames::filter(actors.iter(), *role, *kind) {
+            None => tag.remove_key(*item_key),
+            Some(FilteredActorNames::Summary(name) | FilteredActorNames::Sorting(name)) => {
+                tag.insert_text(*item_key, name.to_owned());
+            }
+            Some(FilteredActorNames::Individual(names)) => {
+                export_texts(tag, *item_key, names.into_iter().map(ToOwned::to_owned));
             }
         }
     }
@@ -1251,18 +1003,13 @@ fn export_faceted_tags(
             tag.remove_key(item_key);
         }
     } else {
-        tag.remove_key(item_key);
-        for label in tags
-            .into_iter()
-            .filter_map(|PlainTag { label, score: _ }| label)
-        {
-            let item_val = ItemValue::Text(Cow::from(label).into_owned());
-            let pushed = tag.push(TagItem::new(item_key, item_val));
-            if !pushed {
-                // Unsupported key
-                break;
-            }
-        }
+        export_texts(
+            tag,
+            item_key,
+            tags.into_iter()
+                .filter_map(|PlainTag { label, score: _ }| label)
+                .map(|label| Cow::from(label).into_owned()),
+        );
     }
 }
 
@@ -1281,6 +1028,10 @@ where
     // Export the metadata of the given track into the generic tag, i.e.
     // add, modify, or delete items and pictures accordingly.
     export_track_to_tag(&mut tag, config, track, edit_embedded_artwork_image);
+    #[cfg(feature = "serato-markers")]
+    if config.flags.contains(ExportTrackFlags::SERATO_MARKERS) {
+        log::warn!("TODO: Export Serato markers");
+    }
     // Merge the generic tag contents back into the remainder of the underlying
     // representation.
     // Depending on `T` some post-processing might be required in the outer context
@@ -1299,11 +1050,11 @@ pub(crate) fn export_track_to_tag(
     // Audio properties
     match &track.media_source.content.metadata {
         ContentMetadata::Audio(audio) => {
-            if let Some(track_gain_text) = audio.loudness.and_then(format_valid_replay_gain) {
-                tag.insert_text(ItemKey::ReplayGainTrackGain, track_gain_text);
-            } else {
-                tag.remove_key(ItemKey::ReplayGainTrackGain);
-            }
+            export_text(
+                tag,
+                ItemKey::ReplayGainTrackGain,
+                audio.loudness.and_then(format_valid_replay_gain),
+            );
             // The encoder is a read-only property.
         }
     }
@@ -1320,219 +1071,75 @@ pub(crate) fn export_track_to_tag(
     // Music: Tempo/Bpm
     // Write both the non-fractional and the fractional Bpm value. Depending on the tag
     // format either one or both of them will be written.
-    if let Some(formatted) =
-        format_validated_tempo_bpm(&mut track.metrics.tempo_bpm, TempoBpmFormat::Integer)
-    {
-        tag.insert_text(ItemKey::IntegerBpm, formatted.into());
-    } else {
-        tag.remove_key(ItemKey::IntegerBpm);
+    let integer_bpm =
+        format_validated_tempo_bpm(&mut track.metrics.tempo_bpm, TempoBpmFormat::Integer);
+    export_text(tag, ItemKey::IntegerBpm, integer_bpm.map(Into::into));
+    let float_bpm = format_validated_tempo_bpm(&mut track.metrics.tempo_bpm, TempoBpmFormat::Float);
+    if matches!(float_bpm, Some(FormattedTempoBpm::Fractional(_))) {
+        // Reset non-fractional flag if the actual bpm is fractional.
+        track.metrics.flags.remove(MetricsFlags::TEMPO_BPM_INTEGER);
     }
-    if let Some(formatted) = format_validated_tempo_bpm(
-        &mut track.metrics.tempo_bpm,
-        crate::util::TempoBpmFormat::Float,
-    ) {
-        if matches!(formatted, FormattedTempoBpm::Fractional(_)) {
-            // Reset non-fractional flag if the actual bpm is fractional.
-            track.metrics.flags.remove(MetricsFlags::TEMPO_BPM_INTEGER);
-        }
-        tag.insert_text(ItemKey::Bpm, formatted.into());
-    } else {
-        tag.remove_key(ItemKey::Bpm);
-    }
+    export_text(tag, ItemKey::Bpm, float_bpm.map(Into::into));
 
     // Music: Key
-    if let Some(key_signature) = track.metrics.key_signature {
-        let key_text = key_signature_as_str(key_signature).to_owned();
-        tag.insert_text(ItemKey::InitialKey, key_text);
-    } else {
-        tag.remove_key(ItemKey::InitialKey);
-    }
+    export_text(
+        tag,
+        ItemKey::InitialKey,
+        track
+            .metrics
+            .key_signature
+            .map(|key_signature| key_signature_as_str(key_signature).to_owned()),
+    );
 
     // Track titles
-    if let Some(main_track_title) = Titles::main_title(track.titles.iter()) {
-        tag.set_title(main_track_title.name.clone());
-    } else {
-        tag.remove_title();
-    }
-    if let Some(sort_track_title) = Titles::sort_title(track.titles.iter()) {
-        tag.insert_text(ItemKey::TrackTitleSortOrder, sort_track_title.name.clone());
-    } else {
-        tag.remove_key(ItemKey::TrackTitleSortOrder);
-    }
-    tag.remove_key(ItemKey::TrackSubtitle);
-    for track_subtitle in Titles::filter_kind(track.titles.iter(), TitleKind::Sub).peekable() {
-        let item_val = ItemValue::Text(track_subtitle.name.clone());
-        let pushed = tag.push(TagItem::new(ItemKey::TrackSubtitle, item_val));
-        debug_assert!(pushed);
-    }
-    tag.remove_key(ItemKey::Movement);
-    for movement_title in Titles::filter_kind(track.titles.iter(), TitleKind::Movement).peekable() {
-        let item_val = ItemValue::Text(movement_title.name.clone());
-        let pushed = tag.push(TagItem::new(ItemKey::Movement, item_val));
-        debug_assert!(pushed);
-    }
-    tag.remove_key(compatibility.primary_work);
-    for work_title in Titles::filter_kind(track.titles.iter(), TitleKind::Work).peekable() {
-        let item_val = ItemValue::Text(work_title.name.clone());
-        let pushed = tag.push(TagItem::new(compatibility.primary_work, item_val));
-        debug_assert!(pushed);
+    export_text(
+        tag,
+        ItemKey::TrackTitle,
+        Titles::main_title(track.titles.iter()).map(|title| title.name.clone()),
+    );
+    export_text(
+        tag,
+        ItemKey::TrackTitleSortOrder,
+        Titles::sort_title(track.titles.iter()).map(|title| title.name.clone()),
+    );
+    for (item_key, kind) in [
+        (ItemKey::TrackSubtitle, TitleKind::Sub),
+        (ItemKey::Movement, TitleKind::Movement),
+        (compatibility.primary_work, TitleKind::Work),
+    ] {
+        export_titles(tag, item_key, &track.titles, kind);
     }
 
     // Track actors
-    export_filtered_actor_names(
-        tag,
-        ItemKey::TrackArtist,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Artist, ActorKind::Summary),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::TrackArtists,
-        FilteredActorNames::filter(
-            track.actors.iter(),
-            ActorRole::Artist,
-            ActorKind::Individual,
-        ),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::TrackArtistSortOrder,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Artist, ActorKind::Sorting),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Arranger,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Arranger, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Composer,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Composer, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::ComposerSortOrder,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Composer, ActorKind::Sorting),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Conductor,
-        FilteredActorNames::filter(
-            track.actors.iter(),
-            ActorRole::Conductor,
-            Default::default(),
-        ),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Director,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Director, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Engineer,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Engineer, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::MixDj,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::MixDj, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::MixEngineer,
-        FilteredActorNames::filter(
-            track.actors.iter(),
-            ActorRole::MixEngineer,
-            Default::default(),
-        ),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Lyricist,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Lyricist, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Performer,
-        FilteredActorNames::filter(
-            track.actors.iter(),
-            ActorRole::Performer,
-            Default::default(),
-        ),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Producer,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Producer, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Remixer,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Remixer, Default::default()),
-    );
-    export_filtered_actor_names(
-        tag,
-        ItemKey::Writer,
-        FilteredActorNames::filter(track.actors.iter(), ActorRole::Writer, Default::default()),
-    );
+    export_actors(tag, &TRACK_ACTOR_MAPPING, &track.actors);
 
     // Album
-    if let Some(main_album_title) = Titles::main_title(track.album.titles.iter()) {
-        tag.set_album(main_album_title.name.clone());
-    } else {
-        tag.remove_album();
-    }
-    if let Some(sort_album_title) = Titles::sort_title(track.album.titles.iter()) {
-        tag.insert_text(ItemKey::AlbumTitleSortOrder, sort_album_title.name.clone());
-    } else {
-        tag.remove_key(ItemKey::AlbumTitleSortOrder);
-    }
-    tag.remove_key(ItemKey::SetSubtitle);
-    for album_subtitle in Titles::filter_kind(track.album.titles.iter(), TitleKind::Sub).peekable()
-    {
-        let item_val = ItemValue::Text(album_subtitle.name.clone());
-        let pushed = tag.push(TagItem::new(ItemKey::SetSubtitle, item_val));
-        debug_assert!(pushed);
-    }
-    export_filtered_actor_names(
+    export_text(
         tag,
-        ItemKey::AlbumArtist,
-        FilteredActorNames::filter(
-            track.album.actors.iter(),
-            ActorRole::Artist,
-            ActorKind::Summary,
-        ),
+        ItemKey::AlbumTitle,
+        Titles::main_title(track.album.titles.iter()).map(|title| title.name.clone()),
     );
-    export_filtered_actor_names(
+    export_text(
         tag,
-        ItemKey::AlbumArtists,
-        FilteredActorNames::filter(
-            track.album.actors.iter(),
-            ActorRole::Artist,
-            ActorKind::Individual,
-        ),
+        ItemKey::AlbumTitleSortOrder,
+        Titles::sort_title(track.album.titles.iter()).map(|title| title.name.clone()),
     );
-    export_filtered_actor_names(
+    export_titles(
         tag,
-        ItemKey::AlbumArtistSortOrder,
-        FilteredActorNames::filter(
-            track.album.actors.iter(),
-            ActorRole::Artist,
-            ActorKind::Sorting,
-        ),
+        ItemKey::SetSubtitle,
+        &track.album.titles,
+        TitleKind::Sub,
     );
-    if let Some(kind) = track.album.kind {
-        match kind {
-            AlbumKind::NoCompilation | AlbumKind::Album | AlbumKind::Single => {
-                tag.insert_text(ItemKey::FlagCompilation, "0".to_owned());
-            }
-            AlbumKind::Compilation => {
-                tag.insert_text(ItemKey::FlagCompilation, "1".to_owned());
-            }
-        }
-    } else {
-        tag.remove_key(ItemKey::FlagCompilation);
-    }
+    export_actors(tag, &ALBUM_ACTOR_MAPPING, &track.album.actors);
+    let compilation = track.album.kind.map(|kind| match kind {
+        AlbumKind::NoCompilation | AlbumKind::Album | AlbumKind::Single => "0",
+        AlbumKind::Compilation => "1",
+    });
+    export_text(
+        tag,
+        ItemKey::FlagCompilation,
+        compilation.map(ToOwned::to_owned),
+    );
 
     if let Some(publisher) = &track.publisher {
         tag.insert_text(ItemKey::Label, publisher.clone());
@@ -1541,42 +1148,18 @@ pub(crate) fn export_track_to_tag(
         // Also used as a fallback during import.
         tag.remove_key(ItemKey::Publisher);
     }
-    if let Some(copyright) = &track.copyright {
-        tag.insert_text(ItemKey::CopyrightMessage, copyright.clone());
-    } else {
-        tag.remove_key(ItemKey::CopyrightMessage);
-    }
+    export_text(tag, ItemKey::CopyrightMessage, track.copyright.clone());
 
     // Index pairs
-    if let Some(track_number) = track.indexes.track.number {
-        tag.set_track(track_number.into());
-    } else {
-        tag.remove_track();
-    }
-    if let Some(track_total) = track.indexes.track.total {
-        tag.set_track_total(track_total.into());
-    } else {
-        tag.remove_track_total();
-    }
-    if let Some(disc_number) = track.indexes.disc.number {
-        tag.set_disk(disc_number.into());
-    } else {
-        tag.remove_disk();
-    }
-    if let Some(disc_total) = track.indexes.disc.total {
-        tag.set_disk_total(disc_total.into());
-    } else {
-        tag.remove_disk_total();
-    }
-    if let Some(movement_number) = track.indexes.movement.number {
-        tag.insert_text(ItemKey::MovementNumber, movement_number.to_string());
-    } else {
-        tag.remove_key(ItemKey::MovementNumber);
-    }
-    if let Some(movement_total) = track.indexes.movement.total {
-        tag.insert_text(ItemKey::MovementTotal, movement_total.to_string());
-    } else {
-        tag.remove_key(ItemKey::MovementTotal);
+    for (item_key, index) in [
+        (ItemKey::TrackNumber, track.indexes.track.number),
+        (ItemKey::TrackTotal, track.indexes.track.total),
+        (ItemKey::DiscNumber, track.indexes.disc.number),
+        (ItemKey::DiscTotal, track.indexes.disc.total),
+        (ItemKey::MovementNumber, track.indexes.movement.number),
+        (ItemKey::MovementTotal, track.indexes.movement.total),
+    ] {
+        export_text(tag, item_key, index.map(|index| index.to_string()));
     }
 
     if let Some(recorded_at) = &track.recorded_at {
@@ -1596,18 +1179,16 @@ pub(crate) fn export_track_to_tag(
         tag.remove_key(ItemKey::Year);
         tag.remove_key(ItemKey::RecordingDate);
     }
-    if let Some(released_at) = &track.released_at {
-        let released_at_text = released_at.to_string();
-        tag.insert_text(ItemKey::ReleaseDate, released_at_text);
-    } else {
-        tag.remove_key(ItemKey::ReleaseDate);
-    }
-    if let Some(released_orig_at) = &track.released_orig_at {
-        let released_orig_at_text = released_orig_at.to_string();
-        tag.insert_text(ItemKey::OriginalReleaseDate, released_orig_at_text);
-    } else {
-        tag.remove_key(ItemKey::OriginalReleaseDate);
-    }
+    export_text(
+        tag,
+        ItemKey::ReleaseDate,
+        track.released_at.as_ref().map(ToString::to_string),
+    );
+    export_text(
+        tag,
+        ItemKey::OriginalReleaseDate,
+        track.released_orig_at.as_ref().map(ToString::to_string),
+    );
 
     {
         let mut tags_map = TagsMap::from(track.tags.clone().untie());
@@ -1619,44 +1200,25 @@ pub(crate) fn export_track_to_tag(
                 continue;
             }
             let item_key = compatibility.primary_item_key(item_key);
-            if let Some((facet_key, mut tags)) = tags_map.remove(facet_id) {
-                if *facet_id == *FACET_ID_GENRE {
-                    sort_tags_by_descending_score(&mut tags);
-                }
-                export_faceted_tags(
-                    tag,
-                    item_key,
-                    config.faceted_tag_mapping.get(&facet_key),
-                    tags,
-                );
-            } else {
-                tag.remove_key(item_key);
+            let mut tags = tags_map.remove(facet_id).map_or_default(|(_, tags)| tags);
+            if *facet_id == *FACET_ID_GENRE {
+                sort_tags_by_descending_score(&mut tags);
             }
+            export_faceted_tags(
+                tag,
+                item_key,
+                config.faceted_tag_mapping.get(facet_id.as_str()),
+                tags,
+            );
         }
 
         #[cfg(feature = "gigtag")]
         if let Some(facet_id) = &config.encode_gigtags {
-            if let Some(item_key) =
-                DEFAULT_FILE_TAG_MAPPING
-                    .iter()
-                    .copied()
-                    .find_map(|(file_tag_id, item_key)| {
-                        if file_tag_id == facet_id {
-                            Some(item_key)
-                        } else {
-                            None
-                        }
-                    })
+            if let Some((_, item_key)) = DEFAULT_FILE_TAG_MAPPING
+                .iter()
+                .find(|(file_tag_id, _)| *file_tag_id == facet_id)
             {
-                let item_key = compatibility.primary_item_key(item_key);
-                let (facet_key, mut tags) = tags_map
-                    .remove(&facet_id)
-                    .unwrap_or_else(|| (facet_id.clone().into(), Vec::new()));
-                // Verify that the map does not contain any tags that have already been exported.
-                debug_assert!(tags_map.facet_ids().all(|facet_id| {
-                    file_tag_facets_without(facet_id)
-                        .all(|other_facet_id| other_facet_id != facet_id)
-                }));
+                let mut tags = tags_map.remove(facet_id).map_or_default(|(_, tags)| tags);
                 let remaining_tags = tags_map.canonicalize_into();
                 if let Err(err) = crate::util::gigtag::export_and_encode_tags_into(
                     remaining_tags.as_canonical_ref(),
@@ -1664,16 +1226,12 @@ pub(crate) fn export_track_to_tag(
                 ) {
                     log::error!("Failed to export gig tags: {err}");
                 }
-                if tags.is_empty() {
-                    tag.remove_key(item_key);
-                } else {
-                    export_faceted_tags(
-                        tag,
-                        item_key,
-                        config.faceted_tag_mapping.get(&facet_key),
-                        tags,
-                    );
-                }
+                export_faceted_tags(
+                    tag,
+                    compatibility.primary_item_key(*item_key),
+                    config.faceted_tag_mapping.get(facet_id.as_str()),
+                    tags,
+                );
             } else {
                 log::error!("Cannot export gig tags through facet \"{facet_id}\": no file tag");
             }
@@ -1681,14 +1239,13 @@ pub(crate) fn export_track_to_tag(
     }
 
     // Advisory rating
-    if let Some(advisory_rating) = track.advisory_rating {
-        tag.insert_text(
-            ItemKey::ParentalAdvisory,
-            (advisory_rating as u8).to_string(),
-        );
-    } else {
-        tag.remove_key(ItemKey::ParentalAdvisory);
-    }
+    export_text(
+        tag,
+        ItemKey::ParentalAdvisory,
+        track
+            .advisory_rating
+            .map(|advisory_rating| (advisory_rating as u8).to_string()),
+    );
 
     if let Some(edit_embedded_artwork_image) = edit_embedded_artwork_image {
         match edit_embedded_artwork_image {
