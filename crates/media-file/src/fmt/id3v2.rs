@@ -44,7 +44,7 @@ impl Import {
         #[cfg(feature = "serato-markers")]
         let serato_tags = config
             .flags
-            .contains(ImportTrackFlags::SERATO_MARKERS)
+            .import_serato_markers()
             .then(|| import_serato_markers(importer, tag))
             .flatten();
 

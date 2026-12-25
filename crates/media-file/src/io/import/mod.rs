@@ -92,6 +92,14 @@ bitflags! {
 }
 
 impl ImportTrackFlags {
+    /// Serato markers are stored in file tags and must only be imported
+    /// together with all other metadata.
+    #[cfg(feature = "serato-markers")]
+    #[must_use]
+    pub(crate) const fn import_serato_markers(self) -> bool {
+        self.contains(Self::METADATA.union(Self::SERATO_MARKERS))
+    }
+
     #[must_use]
     pub fn new_artwork_digest(self) -> MediaDigest {
         if self.contains(Self::METADATA_EMBEDDED_ARTWORK_DIGEST) {

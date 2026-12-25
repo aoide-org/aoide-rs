@@ -22,7 +22,7 @@ pub(crate) fn import_file_into_track(
     #[cfg(feature = "serato-markers")]
     let serato_tags = config
         .flags
-        .contains(crate::io::import::ImportTrackFlags::SERATO_MARKERS)
+        .import_serato_markers()
         .then(|| flac_file.vorbis_comments())
         .flatten()
         .and_then(|vorbis_comments| {

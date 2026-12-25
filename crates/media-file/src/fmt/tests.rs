@@ -160,3 +160,49 @@ fn accepted_content_types_include_guessed_content_types() {
     assert!(!accepted_content_types(FileType::Flac).contains(&"audio/mpeg"));
     assert_eq!(accepted_content_types(FileType::Wav), &[] as &[&str]);
 }
+
+#[cfg(feature = "serato-markers")]
+#[test]
+fn import_serato_markers_from_flac_only_with_metadata() {
+    use std::{fs::File, io::BufReader};
+
+    use lofty::{config::ParseOptions, file::AudioFile as _, flac::FlacFile};
+    use triseratops::tag::{Markers2, format::flac::FLACTag as _};
+
+    use crate::io::import::{ImportTrackConfig, ImportTrackFlags, Importer};
+
+    let file_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/assets/empty.flac");
+    let import_issues = |flags| {
+        let mut reader = BufReader::new(File::open(file_path).unwrap());
+        let mut flac_file = FlacFile::read_from(&mut reader, ParseOptions::new()).unwrap();
+        flac_file.set_vorbis_comments(Default::default());
+        // Importing invalid data is reported as an issue.
+        flac_file
+            .vorbis_comments_mut()
+            .unwrap()
+            .push(Markers2::FLAC_COMMENT.to_owned(), "!".to_owned());
+        let mut track = ImportTrack::NewTrack {
+            collected_at: OffsetDateTimeMs::now_utc(),
+        }
+        .with_content(
+            ContentLink {
+                path: Default::default(),
+                rev: None,
+            },
+            "audio/flac".parse().unwrap(),
+        );
+        let mut importer = Importer::new();
+        let config = ImportTrackConfig {
+            flags,
+            ..Default::default()
+        };
+        super::flac::import_file_into_track(&mut importer, &config, flac_file, &mut track);
+        importer.finish()
+    };
+
+    assert!(
+        !import_issues(ImportTrackFlags::METADATA | ImportTrackFlags::SERATO_MARKERS).is_empty()
+    );
+    assert!(import_issues(ImportTrackFlags::METADATA).is_empty());
+    assert!(import_issues(ImportTrackFlags::SERATO_MARKERS).is_empty());
+}

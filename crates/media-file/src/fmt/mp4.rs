@@ -10,8 +10,6 @@ use lofty::mp4::{Ilst, Mp4File};
 
 use aoide_core::{media::artwork::EditEmbeddedArtworkImage, track::Track};
 
-#[cfg(feature = "serato-markers")]
-use crate::io::import::ImportTrackFlags;
 use crate::io::{
     export::ExportTrackConfig,
     import::{ImportTrackConfig, Importer},
@@ -86,7 +84,7 @@ pub(crate) fn import_file_into_track(
     #[cfg(feature = "serato-markers")]
     let serato_tags = config
         .flags
-        .contains(ImportTrackFlags::METADATA | ImportTrackFlags::SERATO_MARKERS)
+        .import_serato_markers()
         .then(|| mp4_file.ilst())
         .flatten()
         .and_then(|ilst| import_serato_markers(importer, ilst));

@@ -58,7 +58,7 @@ pub(crate) fn import_file_into_track<F: OggFile>(
     #[cfg(feature = "serato-markers")]
     let serato_tags = config
         .flags
-        .contains(crate::io::import::ImportTrackFlags::SERATO_MARKERS)
+        .import_serato_markers()
         .then(|| {
             super::vorbis::import_serato_markers(
                 importer,
