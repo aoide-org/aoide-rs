@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{fs::File, path::Path, sync::atomic::AtomicBool};
+use std::{fs::File, path::Path};
 
 use anyhow::anyhow;
 
@@ -11,7 +11,6 @@ use aoide_core::{
     media::content::{ContentRevision, resolver::vfs::VfsResolver},
     track::EntityHeader,
 };
-use aoide_core_api::media::SyncMode;
 use aoide_media_file::io::{
     export::ExportTrackConfig,
     import::{ImportTrack, ImportTrackConfig},
@@ -21,7 +20,7 @@ use aoide_repo::{
     collection::EntityRepo as CollectionRepo,
     track::{
         CollectionRepo as TrackCollectionRepo, EntityRepo as TrackEntityRepo, LoadedTrack,
-        ReplaceMode, ReplaceParams,
+        ReplaceMode, ReplaceOutcome, ReplaceParams,
     },
 };
 
@@ -34,7 +33,7 @@ use crate::{
     },
 };
 
-use super::{ValidatedInput, import_and_replace, replace, validate_input};
+use super::{ValidatedInput, replace::replace_loaded_collected_track};
 
 #[derive(Debug, Clone)]
 pub struct ExportParams {
@@ -107,15 +106,8 @@ where
     Repo: CollectionRepo + TrackCollectionRepo + TrackEntityRepo,
 {
     let ValidatedInput(track) = track;
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, None)?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
+    let (collection_id, resolver) = RepoContext::resolve_vfs(repo, collection_uid, None)?;
     let content_path_resolver = resolver.canonical_resolver();
-    let collection_id = collection_ctx.record_id;
 
     let loaded = load_collected_entity(repo, collection_id, expected_entity_hdr)?;
     let current_content_path = &loaded.2.body.track.media_source.content.link.path;
@@ -128,7 +120,6 @@ where
     }
     update_loaded(
         repo,
-        collection_uid,
         collection_id,
         content_path_resolver,
         expected_entity_hdr,
@@ -139,10 +130,8 @@ where
 }
 
 /// Update a track that has been loaded with [`load_collected_entity()`].
-#[expect(clippy::too_many_arguments)]
 fn update_loaded<Repo>(
     repo: &mut Repo,
-    collection_uid: &CollectionUid,
     collection_id: CollectionId,
     content_path_resolver: &VfsResolver,
     expected_entity_hdr: &EntityHeader,
@@ -151,7 +140,7 @@ fn update_loaded<Repo>(
     loaded: LoadedTrack,
 ) -> Result<Outcome>
 where
-    Repo: CollectionRepo + TrackCollectionRepo + TrackEntityRepo,
+    Repo: TrackCollectionRepo,
 {
     let current_entity = &loaded.2;
     let current_media_source = &current_entity.body.track.media_source;
@@ -168,26 +157,8 @@ where
     // content revision that is managed internally.
     track.media_source.clone_from(current_media_source);
     let content_path = track.media_source.content.link.path.clone();
-    let replace_params = ReplaceParams {
-        mode: ReplaceMode::UpdateOnly,
-        preserve_collected_at: true,
-        update_last_synchronized_rev: false,
-    };
-    let outcome = replace::replace_loaded_collected_track(
-        repo,
-        collection_id,
-        replace_params,
-        ValidatedInput(track),
-        Some(loaded),
-    )?;
-    let entity = match outcome {
-        replace::Outcome::Unchanged(_, entity) | replace::Outcome::Updated(_, entity) => entity,
-        replace::Outcome::NotCreated(_) | replace::Outcome::NotUpdated(_, _) => {
-            // Unreachable for an existing track in mode `UpdateOnly`.
-            return Err(Error::Other(anyhow!("track {content_path} not updated")));
-        }
-        replace::Outcome::Created(_, _) => unreachable!(),
-    };
+    let (media_source_id, record_header) = (loaded.0, loaded.1.clone());
+    let entity = replace_existing(repo, collection_id, ValidatedInput(track), loaded, false)?;
 
     let Some(ExportParams {
         export_config,
@@ -213,34 +184,33 @@ where
         file_path = file_path.display(),
     );
 
-    let import_params = import_and_replace::Params {
-        sync_mode: SyncMode::Always,
-        import_config: import_config.clone(),
-        replace_mode: ReplaceMode::UpdateOnly,
-    };
-    let import_outcome = import_and_replace::import_and_replace_many_by_local_file_path(
-        repo,
-        collection_uid,
-        &import_params,
-        std::iter::once(content_path.clone()),
-        Some(1),
-        &std::convert::identity,
-        &AtomicBool::new(false),
-    )?;
-    let mut summary = import_outcome.summary;
-    if !summary.failed.is_empty() || !summary.skipped.is_empty() {
+    let imported = import_track_from_file_path(
+        || Ok(ImportTrack::UpdateTrack(entity.body.track.clone())),
+        content_path_resolver,
+        &content_path,
+        &SyncModeParams::Always,
+        import_config,
+    )
+    .map_err(|err| {
+        Error::Other(anyhow!(
+            "failed to re-import track {content_path} after exporting metadata: {err}"
+        ))
+    })?;
+    let ImportTrackFromFileOutcome::Imported { track, issues } = imported else {
         return Err(Error::Other(anyhow!(
-            "failed to re-import track {content_path} after exporting metadata"
+            "failed to re-import track {content_path} after exporting metadata: {imported:?}"
         )));
-    }
-    // The re-imported track is only loaded again if it has not been updated.
-    let entity = if let Some(updated) = summary.updated.pop() {
-        debug_assert_eq!(0, summary.updated.len());
-        debug_assert_eq!(updated.hdr.uid, entity.hdr.uid);
-        updated
-    } else {
-        repo.load_track_entity_by_uid(&entity.hdr.uid)?.1
     };
+    if !issues.is_empty() {
+        log::warn!("Issues while re-importing track {content_path}: {issues:?}");
+    }
+    let entity = replace_existing(
+        repo,
+        collection_id,
+        ValidatedInput(track),
+        (media_source_id, record_header, entity),
+        true,
+    )?;
     Ok(Outcome::Updated {
         entity,
         exported: true,
@@ -263,24 +233,15 @@ pub fn export_one<Repo>(
 where
     Repo: CollectionRepo + TrackCollectionRepo + TrackEntityRepo,
 {
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, None)?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
+    let (collection_id, resolver) = RepoContext::resolve_vfs(repo, collection_uid, None)?;
     let content_path_resolver = resolver.canonical_resolver();
-    let collection_id = collection_ctx.record_id;
     let loaded = load_collected_entity(repo, collection_id, expected_entity_hdr)?;
-    // Unchanged invalidities have already been reported when importing the track.
-    let (ValidatedInput(track), _invalidities) = validate_input(loaded.2.body.track.clone());
+    let track = loaded.2.body.track.clone();
     let params = Params {
         export: Some(export),
     };
     update_loaded(
         repo,
-        collection_uid,
         collection_id,
         content_path_resolver,
         expected_entity_hdr,
@@ -322,15 +283,8 @@ pub fn revert_one<Repo>(
 where
     Repo: CollectionRepo + TrackCollectionRepo + TrackEntityRepo,
 {
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, None)?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
+    let (collection_id, resolver) = RepoContext::resolve_vfs(repo, collection_uid, None)?;
     let content_path_resolver = resolver.canonical_resolver();
-    let collection_id = collection_ctx.record_id;
 
     let loaded = load_collected_entity(repo, collection_id, expected_entity_hdr)?;
     let current_entity = &loaded.2;
@@ -342,11 +296,8 @@ where
         .link
         .path
         .clone_owned();
-    if current_entity.hdr.rev != expected_entity_hdr.rev {
-        return Ok(RevertOutcome::Rejected(Conflict::EntityRevision {
-            expected: expected_entity_hdr.rev,
-            actual: current_entity.hdr.rev,
-        }));
+    if let Some(conflict) = check_entity_revision(expected_entity_hdr, current_entity) {
+        return Ok(RevertOutcome::Rejected(conflict));
     }
 
     let current_track = &current_entity.body.track;
@@ -377,28 +328,35 @@ where
     }
 
     // Imported tracks are often invalid to some extent and reverting must not be prevented.
-    let (validated_input, _invalidities) = validate_input(track);
-    let replace_params = ReplaceParams {
+    replace_existing(repo, collection_id, ValidatedInput(track), loaded, true)
+        .map(RevertOutcome::Reverted)
+}
+
+/// Replace an existing track and return the current entity.
+fn replace_existing<Repo>(
+    repo: &mut Repo,
+    collection_id: CollectionId,
+    track: ValidatedInput,
+    loaded: LoadedTrack,
+    update_last_synchronized_rev: bool,
+) -> Result<TrackEntity>
+where
+    Repo: TrackCollectionRepo,
+{
+    let params = ReplaceParams {
         mode: ReplaceMode::UpdateOnly,
         preserve_collected_at: true,
-        update_last_synchronized_rev: true,
+        update_last_synchronized_rev,
     };
-    let outcome = replace::replace_loaded_collected_track(
-        repo,
-        collection_id,
-        replace_params,
-        validated_input,
-        Some(loaded),
-    )?;
-    match outcome {
-        replace::Outcome::Unchanged(_, entity) | replace::Outcome::Updated(_, entity) => {
-            Ok(RevertOutcome::Reverted(entity))
+    match replace_loaded_collected_track(repo, collection_id, params, track, Some(loaded))? {
+        ReplaceOutcome::Unchanged(_, _, entity) | ReplaceOutcome::Updated(_, _, entity) => {
+            Ok(entity)
         }
-        replace::Outcome::NotCreated(_) | replace::Outcome::NotUpdated(_, _) => {
-            // Unreachable for an existing track in mode `UpdateOnly`.
-            Err(Error::Other(anyhow!("track {content_path} not reverted")))
+        ReplaceOutcome::Created(..)
+        | ReplaceOutcome::NotCreated(..)
+        | ReplaceOutcome::NotUpdated(..) => {
+            unreachable!("existing track in mode `UpdateOnly`")
         }
-        replace::Outcome::Created(_, _) => unreachable!(),
     }
 }
 
@@ -425,16 +383,23 @@ where
     Ok((media_source_id, record_header, current_entity))
 }
 
+fn check_entity_revision(
+    expected_entity_hdr: &EntityHeader,
+    current_entity: &TrackEntity,
+) -> Option<Conflict> {
+    (current_entity.hdr.rev != expected_entity_hdr.rev).then_some(Conflict::EntityRevision {
+        expected: expected_entity_hdr.rev,
+        actual: current_entity.hdr.rev,
+    })
+}
+
 fn check_for_conflict(
     expected_entity_hdr: &EntityHeader,
     current_entity: &TrackEntity,
     file_path: &Path,
 ) -> Result<Option<Conflict>> {
-    if current_entity.hdr.rev != expected_entity_hdr.rev {
-        return Ok(Some(Conflict::EntityRevision {
-            expected: expected_entity_hdr.rev,
-            actual: current_entity.hdr.rev,
-        }));
+    if let Some(conflict) = check_entity_revision(expected_entity_hdr, current_entity) {
+        return Ok(Some(conflict));
     }
     let expected_content_rev = current_entity.body.track.media_source.content.link.rev;
     let actual_content_rev = ContentRevision::try_from_file(&File::open(file_path)?)?;

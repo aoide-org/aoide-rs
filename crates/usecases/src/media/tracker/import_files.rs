@@ -7,8 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::anyhow;
-
 use aoide_core::{
     CollectionUid, Track, media::content::resolver::vfs::RemappingVfsResolver,
     util::clock::UtcDateTimeMs,
@@ -34,7 +32,7 @@ use crate::{
     collection::vfs::RepoContext,
     track::import_and_replace::{
         self, Outcome as ImportAndReplaceOutcome,
-        import_and_replace_by_local_file_path_from_directory_with_content_path_resolver,
+        import_and_replace_by_local_file_path_from_directory,
     },
 };
 
@@ -44,8 +42,6 @@ pub struct ProgressEvent {
     pub summary: Summary,
 }
 
-#[expect(clippy::too_many_lines)] // TODO
-#[expect(clippy::missing_panics_doc)] // Never panics
 pub fn import_files<Repo, InterceptImportedTrackFn, ReportProgressFn>(
     repo: &mut Repo,
     collection_uid: &CollectionUid,
@@ -57,146 +53,97 @@ pub fn import_files<Repo, InterceptImportedTrackFn, ReportProgressFn>(
 ) -> Result<Outcome>
 where
     Repo: CollectionRepo + MediaTrackerRepo + TrackCollectionRepo,
-    InterceptImportedTrackFn: Fn(Track) -> Track + Send,
+    InterceptImportedTrackFn: Fn(Track) -> Track,
     ReportProgressFn: FnMut(ProgressEvent),
 {
     let Params {
         root_url,
         sync_mode,
     } = params;
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
+    let (collection_id, resolver) =
+        RepoContext::resolve_vfs(repo, collection_uid, root_url.as_ref())?;
     let import_and_replace_params = import_and_replace::Params {
         sync_mode: *sync_mode,
         import_config,
         replace_mode: ReplaceMode::UpdateOrCreate,
     };
-    let collection_id = collection_ctx.record_id;
 
     let started_at = Instant::now();
     let mut summary = Summary::default();
     let mut imported_sources_with_issues = Vec::new();
-    let outcome = 'outcome: loop {
+    let completion = loop {
         report_progress_fn(ProgressEvent {
             elapsed: started_at.elapsed(),
             summary: summary.clone(),
         });
 
-        let pending_directories = repo.media_tracker_load_directories_requiring_confirmation(
-            collection_id,
-            resolver.root_path(),
-            &Pagination {
-                offset: Some(summary.directories.skipped as PaginationOffset),
-                limit: Some(1),
-            },
-        )?;
-
-        if pending_directories.is_empty() {
+        let Some(pending_directory) = repo
+            .media_tracker_load_directories_requiring_confirmation(
+                collection_id,
+                resolver.root_path(),
+                &Pagination {
+                    offset: Some(summary.directories.skipped as PaginationOffset),
+                    limit: Some(1),
+                },
+            )?
+            .pop()
+        else {
             log::debug!("Finished import of pending directories: {summary:?}");
-            let (root_url, root_path) = collection_ctx
-                .content_path
-                .resolver
-                .map(RemappingVfsResolver::dismantle)
-                .expect("collection with path kind VFS");
-            let outcome = Outcome {
-                root_url,
-                root_path,
-                completion: Completion::Finished,
-                summary,
-                imported_sources_with_issues,
-            };
-            break 'outcome outcome;
+            break Completion::Finished;
+        };
+
+        if abort_flag.load(Ordering::Relaxed) {
+            log::debug!("Aborting import of pending directories: {summary:?}");
+            break Completion::Aborted;
         }
 
-        for pending_directory in pending_directories {
-            if abort_flag.load(Ordering::Relaxed) {
-                log::debug!("Aborting import of pending directories: {summary:?}");
-                let (root_url, root_path) = collection_ctx
-                    .content_path
-                    .resolver
-                    .map(RemappingVfsResolver::dismantle)
-                    .expect("collection with path kind VFS");
-                let outcome = Outcome {
-                    root_url,
-                    root_path,
-                    completion: Completion::Aborted,
-                    summary,
-                    imported_sources_with_issues,
-                };
-                break 'outcome outcome;
+        let import_pending_directory_res = import_pending_directory(
+            repo,
+            collection_id,
+            &resolver,
+            &import_and_replace_params,
+            intercept_imported_track_fn,
+            abort_flag,
+            &pending_directory,
+        );
+        let content_dir_path = pending_directory.content_path;
+        match import_pending_directory_res {
+            Ok(ImportPendingDirectoryOutcome::Untracked(untracked)) => {
+                summary.directories.untracked += untracked;
             }
-
-            let import_pending_directory_res = import_pending_directory(
-                repo,
-                collection_id,
-                resolver,
-                &import_and_replace_params,
-                intercept_imported_track_fn,
-                abort_flag,
-                &pending_directory,
-            );
-            let TrackedDirectory {
-                content_path: content_dir_path,
-                ..
-            } = pending_directory;
-            match import_pending_directory_res {
-                Ok(outcome) => match outcome {
-                    ImportPendingDirectoryOutcome::Untracked(untracked) => {
-                        summary.directories.untracked += untracked;
+            Ok(ImportPendingDirectoryOutcome::Finished {
+                completion,
+                tracks_summary,
+                imported_sources_with_issues: mut more_imported_sources_with_issues,
+            }) => {
+                summary.tracks += &tracks_summary;
+                imported_sources_with_issues.append(&mut more_imported_sources_with_issues);
+                match completion {
+                    ImportPendingDirectoryCompletion::Aborted => {
+                        log::debug!("Aborting import of pending directories: {summary:?}");
+                        break Completion::Aborted;
                     }
-                    ImportPendingDirectoryOutcome::Finished {
-                        completion,
-                        tracks_summary,
-                        imported_sources_with_issues: mut more_imported_sources_with_issues,
-                    } => {
-                        summary.tracks += &tracks_summary;
-                        imported_sources_with_issues.append(&mut more_imported_sources_with_issues);
-                        match completion {
-                            ImportPendingDirectoryCompletion::Aborted => {
-                                log::debug!("Aborting import of pending directories: {summary:?}");
-                                let (root_url, root_path) = collection_ctx
-                                    .content_path
-                                    .resolver
-                                    .map(RemappingVfsResolver::dismantle)
-                                    .expect("collection with path kind VFS");
-                                let outcome = Outcome {
-                                    root_url,
-                                    root_path,
-                                    completion: Completion::Aborted,
-                                    summary,
-                                    imported_sources_with_issues,
-                                };
-                                break 'outcome outcome;
-                            }
-                            ImportPendingDirectoryCompletion::Rejected => {
-                                // Might be rejected if the digest has been updated meanwhile
-                                log::info!(
-                                    "Confirmation of imported directory '{content_dir_path}' was \
-                                     rejected",
-                                );
-                                // Keep going and retry to import this directory later
-                            }
-                            ImportPendingDirectoryCompletion::NotConfirmed => {
-                                // Warnings why the confirmation didn't complete have already been logged.
-                                summary.directories.skipped += 1;
-                            }
-                            ImportPendingDirectoryCompletion::Confirmed => {
-                                log::debug!("Confirmed pending directory '{content_dir_path}'");
-                                summary.directories.confirmed += 1;
-                            }
-                        }
+                    ImportPendingDirectoryCompletion::Rejected => {
+                        // Might be rejected if the digest has been updated meanwhile
+                        log::info!(
+                            "Confirmation of imported directory '{content_dir_path}' was rejected",
+                        );
+                        // Keep going and retry to import this directory later
                     }
-                },
-                Err(err) => {
-                    log::warn!("Failed to import pending directory '{content_dir_path}': {err}");
-                    // Skip this directory and keep going
-                    summary.directories.skipped += 1;
+                    ImportPendingDirectoryCompletion::NotConfirmed => {
+                        // Warnings why the confirmation didn't complete have already been logged.
+                        summary.directories.skipped += 1;
+                    }
+                    ImportPendingDirectoryCompletion::Confirmed => {
+                        log::debug!("Confirmed pending directory '{content_dir_path}'");
+                        summary.directories.confirmed += 1;
+                    }
                 }
+            }
+            Err(err) => {
+                log::warn!("Failed to import pending directory '{content_dir_path}': {err}");
+                // Skip this directory and keep going
+                summary.directories.skipped += 1;
             }
         }
     };
@@ -204,10 +151,17 @@ where
     // Report final progress.
     report_progress_fn(ProgressEvent {
         elapsed: started_at.elapsed(),
-        summary: outcome.summary.clone(),
+        summary: summary.clone(),
     });
 
-    Ok(outcome)
+    let (root_url, root_path) = resolver.dismantle();
+    Ok(Outcome {
+        root_url,
+        root_path,
+        completion,
+        summary,
+        imported_sources_with_issues,
+    })
 }
 
 #[expect(clippy::large_enum_variant)]
@@ -239,7 +193,7 @@ fn import_pending_directory<Repo, InterceptImportedTrackFn>(
 ) -> Result<ImportPendingDirectoryOutcome>
 where
     Repo: CollectionRepo + MediaTrackerRepo + TrackCollectionRepo,
-    InterceptImportedTrackFn: Fn(Track) -> Track + Send,
+    InterceptImportedTrackFn: Fn(Track) -> Track,
 {
     let TrackedDirectory {
         content_path,
@@ -247,37 +201,24 @@ where
         digest,
     } = pending_directory;
     debug_assert!(status.is_pending());
-    let outcome =
-        match import_and_replace_by_local_file_path_from_directory_with_content_path_resolver(
-            repo,
-            collection_id,
-            resolver.canonical_resolver(),
-            content_path,
-            import_and_replace_params,
-            intercept_imported_track_fn,
-            abort_flag,
-        ) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let err = if let Error::Io(io_err) = err {
-                    if io_err.kind() == io::ErrorKind::NotFound {
-                        log::info!("Untracking missing directory '{content_path}'");
-                        let untracked = repo.media_tracker_untrack_directories(
-                            collection_id,
-                            content_path,
-                            None,
-                        )?;
-                        return Ok(ImportPendingDirectoryOutcome::Untracked(untracked));
-                    }
-                    // Restore error
-                    Error::Io(io_err)
-                } else {
-                    // Pass-through error
-                    err
-                };
-                return Err(err);
-            }
-        };
+    let outcome = match import_and_replace_by_local_file_path_from_directory(
+        repo,
+        collection_id,
+        resolver.canonical_resolver(),
+        content_path,
+        import_and_replace_params,
+        intercept_imported_track_fn,
+        abort_flag,
+    ) {
+        Ok(outcome) => outcome,
+        Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            log::info!("Untracking missing directory '{content_path}'");
+            let untracked =
+                repo.media_tracker_untrack_directories(collection_id, content_path, None)?;
+            return Ok(ImportPendingDirectoryOutcome::Untracked(untracked));
+        }
+        Err(err) => return Err(err),
+    };
     let ImportAndReplaceOutcome {
         completion,
         summary: tracks_summary,
@@ -302,13 +243,12 @@ where
         }
     }
     let updated_at = UtcDateTimeMs::now();
-    let completion;
-    if tracks_summary.failed.is_empty() {
+    // Even if the directory is not confirmed, the sources imported from
+    // this directory need to be remembered (see below).
+    let completion = if tracks_summary.failed.is_empty() {
         match repo.media_tracker_confirm_directory(updated_at, collection_id, content_path, digest)
         {
-            Ok(true) => {
-                completion = ImportPendingDirectoryCompletion::Confirmed;
-            }
+            Ok(true) => ImportPendingDirectoryCompletion::Confirmed,
             Ok(false) => {
                 // Might be rejected if the digest has been updated meanwhile
                 return Ok(ImportPendingDirectoryOutcome::Finished {
@@ -319,9 +259,7 @@ where
             }
             Err(err) => {
                 log::warn!("Failed to confirm pending directory '{content_path}': {err}");
-                // Skip this directory, but remember the sources imported from
-                // this directory (see below).
-                completion = ImportPendingDirectoryCompletion::NotConfirmed;
+                ImportPendingDirectoryCompletion::NotConfirmed
             }
         }
     } else {
@@ -330,10 +268,8 @@ where
              import failure(s)",
             num_failures = tracks_summary.failed.len(),
         );
-        // Skip this directory, but remember the sources imported from
-        // this directory (see below).
-        completion = ImportPendingDirectoryCompletion::NotConfirmed;
-    }
+        ImportPendingDirectoryCompletion::NotConfirmed
+    };
     if let Err(err) = repo.media_tracker_replace_directory_sources(
         collection_id,
         content_path,

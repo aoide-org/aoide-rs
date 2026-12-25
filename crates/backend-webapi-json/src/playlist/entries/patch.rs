@@ -9,7 +9,7 @@ use super::*;
 
 mod uc {
     pub(super) use aoide_usecases::playlist::entries::PatchOperation;
-    pub(super) use aoide_usecases_sqlite::playlist::patch_entries;
+    pub(super) use aoide_usecases_sqlite::playlist::entries::patch;
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,7 +113,7 @@ pub fn handle_request(
     let entity_header = _core::EntityHeader { uid, rev };
     connection
         .transaction::<_, Error, _>(|connection| {
-            uc::patch_entries(
+            uc::patch(
                 connection,
                 &entity_header,
                 request_body.into_iter().map(Into::into),

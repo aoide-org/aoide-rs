@@ -1,144 +1,112 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::ops::Not as _;
-
 use anyhow::anyhow;
 
 use aoide_core::{
     CollectionUid,
-    media::content::{ContentPath, ContentPathKind, resolver::vfs::RemappingVfsResolver},
+    media::content::{
+        ContentPathConfig, ContentPathKind, VirtualFilePathConfig,
+        resolver::vfs::RemappingVfsResolver,
+    },
     util::url::BaseUrl,
 };
-use aoide_repo::collection::{EntityRepo, RecordId};
+use aoide_core_api::media::source::ResolveUrlFromContentPath;
+use aoide_repo::{CollectionId, collection::EntityRepo};
 
 use crate::{Error, Result};
 
-#[derive(Debug, Clone)]
-struct RepoContextProps {
-    record_id: RecordId,
-    content_path_kind: ContentPathKind,
-    root_url: Option<BaseUrl>,
-    excluded_content_paths: Vec<ContentPath<'static>>,
-}
-
-impl RepoContextProps {
-    fn load_from_repo<Repo>(repo: &mut Repo, uid: &CollectionUid) -> Result<Self>
-    where
-        Repo: EntityRepo,
-    {
-        let record_id = repo.resolve_collection_id(uid)?;
-        let (_, entity) = repo.load_collection_entity(record_id)?;
-        let (content_path_kind, root_url, excluded_content_paths) =
-            entity.raw.body.media_source_config.content_path.into();
-        Ok(Self {
-            record_id,
-            content_path_kind,
-            root_url,
-            excluded_content_paths,
-        })
-    }
-}
-
 #[derive(Debug)]
 pub struct RepoContext {
-    pub record_id: RecordId,
-    pub content_path: ContentPathContext,
+    pub collection_id: CollectionId,
+    pub content_path_kind: ContentPathKind,
+
+    /// Only available for [`ContentPathKind::VirtualFilePath`].
+    pub resolver: Option<RemappingVfsResolver>,
 }
 
 impl RepoContext {
-    fn new(
-        props: RepoContextProps,
+    fn load_from_repo(
+        repo: &mut impl EntityRepo,
+        uid: &CollectionUid,
         root_url: Option<&BaseUrl>,
         override_root_url: Option<BaseUrl>,
     ) -> Result<Self> {
-        let record_id = props.record_id;
-        let content_path = ContentPathContext::new(props, root_url, override_root_url)?;
+        let collection_id = repo.resolve_collection_id(uid)?;
+        let (_, entity) = repo.load_collection_entity(collection_id)?;
+        let content_path_config = entity.raw.body.media_source_config.content_path;
+        let content_path_kind = content_path_config.kind();
+        let resolver = match content_path_config {
+            ContentPathConfig::Uri | ContentPathConfig::Url | ContentPathConfig::FileUrl => None,
+            ContentPathConfig::VirtualFilePath(VirtualFilePathConfig {
+                root_url: canonical_root_url,
+                excluded_paths: _,
+            }) => Some(
+                RemappingVfsResolver::new(canonical_root_url, root_url, override_root_url)
+                    .map_err(Error::Other)?,
+            ),
+        };
         Ok(Self {
-            record_id,
-            content_path,
+            collection_id,
+            content_path_kind,
+            resolver,
         })
     }
 
+    /// Resolve the collection, optionally restricted to the subtree at `root_url`.
     pub fn resolve(
         repo: &mut impl EntityRepo,
         uid: &CollectionUid,
         root_url: Option<&BaseUrl>,
     ) -> Result<Self> {
-        Self::resolve_override(repo, uid, root_url, None)
+        Self::load_from_repo(repo, uid, root_url, None)
     }
 
+    /// Resolve the collection, optionally with a different root URL.
     pub fn resolve_override(
         repo: &mut impl EntityRepo,
         uid: &CollectionUid,
-        root_url: Option<&BaseUrl>,
         override_root_url: Option<BaseUrl>,
     ) -> Result<Self> {
-        let props = RepoContextProps::load_from_repo(repo, uid)?;
-        Self::new(props, root_url, override_root_url)
+        Self::load_from_repo(repo, uid, None, override_root_url)
     }
 
-    #[must_use]
-    pub fn root_path_prefix_str<'a, 'b>(
-        &'a self,
-        default_root_url: Option<&'b BaseUrl>,
-    ) -> Option<&'a str>
-    where
-        'b: 'a,
-    {
-        self.content_path
-            .resolver
-            .as_ref()
-            .map(|vfs| vfs.root_path().as_str())
-            .or_else(|| default_root_url.map(|root_url| root_url.as_str()))
-            .filter(|root_path_prefix| root_path_prefix.is_empty().not())
-    }
-}
-
-#[derive(Debug)]
-pub struct ContentPathContext {
-    pub kind: ContentPathKind,
-    pub resolver: Option<RemappingVfsResolver>,
-    pub excluded_paths: Vec<ContentPath<'static>>,
-}
-
-impl ContentPathContext {
-    #[cfg_attr(target_family = "wasm", expect(unused_variables))]
-    fn new(
-        repo_props: RepoContextProps,
+    /// Same as [`Self::resolve()`], but fails if the collection doesn't use virtual file paths.
+    pub fn resolve_vfs(
+        repo: &mut impl EntityRepo,
+        uid: &CollectionUid,
         root_url: Option<&BaseUrl>,
-        override_root_url: Option<BaseUrl>,
-    ) -> Result<Self> {
-        let RepoContextProps {
-            record_id,
-            content_path_kind: kind,
-            root_url: canonical_root_url,
-            excluded_content_paths: excluded_paths,
-        } = repo_props;
-        let resolver = match kind {
-            ContentPathKind::Url | ContentPathKind::Uri | ContentPathKind::FileUrl => None,
-            #[cfg(not(target_family = "wasm"))]
-            ContentPathKind::VirtualFilePath => {
-                let Some(canonical_root_url) = canonical_root_url else {
-                    return Err(Error::Other(anyhow!(
-                        "missing root URL for collection {record_id:?} with content path kind \
-                         {kind:?}"
-                    )));
-                };
-                Some(
-                    RemappingVfsResolver::new(canonical_root_url, root_url, override_root_url)
-                        .map_err(Error::Other)?,
-                )
-            }
-            #[cfg(target_family = "wasm")]
-            ContentPathKind::VirtualFilePath => {
-                return Err(anyhow::anyhow!("unsupported content path kind: {kind:?}").into());
-            }
+    ) -> Result<(CollectionId, RemappingVfsResolver)> {
+        Self::resolve(repo, uid, root_url)?.try_into_vfs()
+    }
+
+    /// Resolve the collection with an optional resolver for content URLs.
+    ///
+    /// Fails if resolving URLs is requested, but the collection doesn't use
+    /// virtual file paths.
+    pub fn resolve_content_url_resolver(
+        repo: &mut impl EntityRepo,
+        uid: &CollectionUid,
+        resolve_url_from_content_path: Option<&ResolveUrlFromContentPath>,
+    ) -> Result<(CollectionId, Option<RemappingVfsResolver>)> {
+        let Some(resolve_url_from_content_path) = resolve_url_from_content_path else {
+            let collection_id = repo.resolve_collection_id(uid)?;
+            return Ok((collection_id, None));
         };
-        Ok(Self {
-            kind,
+        let override_root_url = resolve_url_from_content_path.override_root_url().cloned();
+        let (collection_id, resolver) =
+            Self::resolve_override(repo, uid, override_root_url)?.try_into_vfs()?;
+        Ok((collection_id, Some(resolver)))
+    }
+
+    fn try_into_vfs(self) -> Result<(CollectionId, RemappingVfsResolver)> {
+        let Self {
+            collection_id,
+            content_path_kind,
             resolver,
-            excluded_paths,
-        })
+        } = self;
+        let resolver = resolver
+            .ok_or_else(|| Error::Other(anyhow!("unsupported path kind: {content_path_kind:?}")))?;
+        Ok((collection_id, resolver))
     }
 }

@@ -21,6 +21,5 @@ pub fn search(
     collector: &mut impl ReservableRecordCollector<Header = RecordHeader, Record = TrackEntity>,
 ) -> Result<usize> {
     let mut repo = RepoConnection::new(connection);
-    uc::search_with_params(&mut repo, collection_uid, params, pagination, collector)
-        .map_err(Into::into)
+    uc::search(&mut repo, collection_uid, params, pagination, collector).map_err(Into::into)
 }

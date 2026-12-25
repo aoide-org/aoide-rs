@@ -22,10 +22,8 @@ pub fn create(
     collection_uid: Option<&CollectionUid>,
     new_playlist: Playlist,
 ) -> Result<PlaylistEntity> {
-    let created_entity = uc::playlist::create_entity(new_playlist)?;
     let mut repo = RepoConnection::new(connection);
-    uc::playlist::store_created_entity(&mut repo, collection_uid, &created_entity)?;
-    Ok(created_entity)
+    uc::playlist::create(&mut repo, collection_uid, new_playlist).map_err(Into::into)
 }
 
 pub fn update(
@@ -33,10 +31,8 @@ pub fn update(
     entity_header: PlaylistHeader,
     modified_playlist: Playlist,
 ) -> Result<PlaylistEntity> {
-    let updated_entity = uc::playlist::update_entity(entity_header, modified_playlist)?;
     let mut repo = RepoConnection::new(connection);
-    uc::playlist::store_updated_entity(&mut repo, &updated_entity)?;
-    Ok(updated_entity)
+    uc::playlist::update(&mut repo, entity_header, modified_playlist).map_err(Into::into)
 }
 
 pub fn purge(connection: &mut DbConnection, entity_uid: &PlaylistUid) -> Result<()> {
@@ -72,13 +68,4 @@ pub fn load_all_with_entries_summary(
         collector,
     )
     .map_err(Into::into)
-}
-
-pub fn patch_entries(
-    connection: &mut DbConnection,
-    entity_header: &PlaylistHeader,
-    operations: impl IntoIterator<Item = uc::playlist::entries::PatchOperation>,
-) -> Result<(RecordHeader, EntityWithEntriesSummary)> {
-    let mut repo = RepoConnection::new(connection);
-    uc::playlist::entries::patch(&mut repo, entity_header, operations).map_err(Into::into)
 }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use aoide_core::CollectionUid;
+use aoide_core::{CollectionUid, media::content::resolver::vfs::RemappingVfsResolver};
 use aoide_core_api::{
     filter::StringPredicate,
     media::source::purge_orphaned::{Outcome, Params, Summary},
@@ -23,30 +23,25 @@ where
     Repo: CollectionRepo + MediaSourceCollectionRepo,
 {
     let Params { root_url } = params;
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
-    let collection_id = collection_ctx.record_id;
-    let root_path_prefix = collection_ctx.root_path_prefix_str(root_url.as_ref());
-    let purged = if let Some(root_path_prefix) = root_path_prefix {
-        repo.purge_orphaned_media_sources_by_content_path_predicate(
-            collection_id,
-            StringPredicate::Prefix(root_path_prefix.into()),
-        )
-    } else {
-        repo.purge_orphaned_media_sources(collection_id)
-    }?;
-    let (root_url, root_path) =
-        collection_ctx
-            .content_path
-            .resolver
-            .map_or((None, None), |resolver| {
-                let (root_url, root_path) = resolver.dismantle();
-                (Some(root_url), Some(root_path))
-            });
-    let summary = Summary { purged };
-    let outcome = Outcome {
+    let RepoContext {
+        collection_id,
+        resolver,
+        ..
+    } = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
+    // An empty prefix matches all media sources.
+    let root_path_prefix = resolver
+        .as_ref()
+        .map(|resolver| resolver.root_path().as_str())
+        .or_else(|| root_url.as_ref().map(|root_url| root_url.as_str()))
+        .unwrap_or_default();
+    let purged = repo.purge_orphaned_media_sources_by_content_path_predicate(
+        collection_id,
+        StringPredicate::Prefix(root_path_prefix.into()),
+    )?;
+    let (root_url, root_path) = resolver.map(RemappingVfsResolver::dismantle).unzip();
+    Ok(Outcome {
         root_url,
         root_path,
-        summary,
-    };
-    Ok(outcome)
+        summary: Summary { purged },
+    })
 }

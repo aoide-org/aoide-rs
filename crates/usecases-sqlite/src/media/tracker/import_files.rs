@@ -25,7 +25,7 @@ pub fn import_files<InterceptImportedTrackFn, ReportProgressFn>(
     abort_flag: &AtomicBool,
 ) -> Result<uc::Outcome>
 where
-    InterceptImportedTrackFn: Fn(Track) -> Track + Send,
+    InterceptImportedTrackFn: Fn(Track) -> Track,
     ReportProgressFn: FnMut(uc::ProgressEvent),
 {
     let mut repo = RepoConnection::new(connection);

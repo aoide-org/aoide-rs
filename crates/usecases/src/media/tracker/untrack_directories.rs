@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use anyhow::anyhow;
-
-use aoide_core::{CollectionUid, media::content::resolver::vfs::RemappingVfsResolver};
+use aoide_core::CollectionUid;
 use aoide_core_api::media::tracker::untrack_directories::{Outcome, Params, PathsParam, Summary};
 use aoide_repo::{
     collection::EntityRepo as CollectionRepo, media::tracker::Repo as MediaTrackerRepo,
 };
 
-use crate::{Error, Result, collection::vfs::RepoContext};
+use crate::{Result, collection::vfs::RepoContext};
 
-#[expect(clippy::missing_panics_doc)] // Never panics
 pub fn untrack_directories<Repo>(
     repo: &mut Repo,
     collection_uid: &CollectionUid,
@@ -25,14 +22,8 @@ where
         paths,
         status,
     } = params;
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
-    let collection_id = collection_ctx.record_id;
+    let (collection_id, resolver) =
+        RepoContext::resolve_vfs(repo, collection_uid, root_url.as_ref())?;
     let mut untracked = 0;
     match paths {
         PathsParam::RootDirectory => {
@@ -49,11 +40,7 @@ where
             }
         }
     }
-    let (root_url, root_path) = collection_ctx
-        .content_path
-        .resolver
-        .map(RemappingVfsResolver::dismantle)
-        .expect("collection with path kind VFS");
+    let (root_url, root_path) = resolver.dismantle();
     let summary = Summary { untracked };
     Ok(Outcome {
         root_url,

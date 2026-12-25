@@ -18,15 +18,9 @@ use aoide_media_file::Error as MediaFileError;
 pub mod media;
 
 #[derive(Error, Debug)]
-#[error(transparent)]
-pub struct InputError(#[from] pub anyhow::Error);
-
-pub type InputResult<T> = StdResult<T, InputError>;
-
-#[derive(Error, Debug)]
 pub enum Error {
     #[error(transparent)]
-    Input(#[from] InputError),
+    Input(anyhow::Error),
 
     #[cfg(feature = "media-file")]
     #[error(transparent)]

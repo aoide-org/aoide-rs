@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use aoide_core::{Track, TrackEntity};
 use aoide_core_api::track::replace::Summary;
 use aoide_repo::{
     CollectionId, MediaSourceId,
@@ -43,75 +42,48 @@ pub struct Params {
     pub decode_gigtags: bool,
 }
 
-#[derive(Debug)]
-pub enum Outcome {
-    NotCreated(Track),
-    NotUpdated(MediaSourceId, Track),
-    Unchanged(MediaSourceId, TrackEntity),
-    Created(MediaSourceId, TrackEntity),
-    Updated(MediaSourceId, TrackEntity),
-}
-
-impl Outcome {
-    pub fn update_summary(self, summary: &mut Summary) -> Option<MediaSourceId> {
-        match self {
-            Self::Unchanged(media_source_id, entity) => {
-                log::trace!("Unchanged: {entity:?}");
-                let (_, body) = entity.into();
-                summary
-                    .unchanged
-                    .push(body.track.media_source.content.link.path);
-                Some(media_source_id)
-            }
-            Self::Created(media_source_id, entity) => {
-                log::trace!(
-                    "Created {path}: {hdr:?}",
-                    path = entity.body.track.media_source.content.link.path,
-                    hdr = entity.hdr
-                );
-                summary.created.push(entity);
-                Some(media_source_id)
-            }
-            Self::Updated(media_source_id, entity) => {
-                log::trace!(
-                    "Updated {path}: {hdr:?}",
-                    path = entity.body.track.media_source.content.link.path,
-                    hdr = entity.hdr
-                );
-                summary.updated.push(entity);
-                Some(media_source_id)
-            }
-            Self::NotCreated(track) => {
-                log::trace!("Not created: {track:?}");
-                summary.not_created.push(track);
-                None
-            }
-            Self::NotUpdated(media_source_id, track) => {
-                log::trace!("Not updated: {track:?}");
-                summary.not_updated.push(track);
-                Some(media_source_id)
-            }
+/// Consume the outcome and update the summary accordingly.
+///
+/// Returns the id of the media source if it exists.
+pub fn update_summary(summary: &mut Summary, outcome: ReplaceOutcome) -> Option<MediaSourceId> {
+    match outcome {
+        ReplaceOutcome::Unchanged(media_source_id, _, entity) => {
+            log::trace!("Unchanged: {entity:?}");
+            let (_, body) = entity.into();
+            summary
+                .unchanged
+                .push(body.track.media_source.content.link.path);
+            Some(media_source_id)
+        }
+        ReplaceOutcome::Created(media_source_id, _, entity) => {
+            log::trace!(
+                "Created {path}: {hdr:?}",
+                path = entity.body.track.media_source.content.link.path,
+                hdr = entity.hdr
+            );
+            summary.created.push(entity);
+            Some(media_source_id)
+        }
+        ReplaceOutcome::Updated(media_source_id, _, entity) => {
+            log::trace!(
+                "Updated {path}: {hdr:?}",
+                path = entity.body.track.media_source.content.link.path,
+                hdr = entity.hdr
+            );
+            summary.updated.push(entity);
+            Some(media_source_id)
+        }
+        ReplaceOutcome::NotCreated(track) => {
+            log::trace!("Not created: {track:?}");
+            summary.not_created.push(track);
+            None
+        }
+        ReplaceOutcome::NotUpdated(media_source_id, _, track) => {
+            log::trace!("Not updated: {track:?}");
+            summary.not_updated.push(track);
+            Some(media_source_id)
         }
     }
-}
-
-pub fn replace_collected_track_by_media_source_content_path<Repo>(
-    repo: &mut Repo,
-    collection_id: CollectionId,
-    params: ReplaceParams,
-    track: ValidatedInput,
-) -> Result<Outcome>
-where
-    Repo: TrackCollectionRepo,
-{
-    let ValidatedInput(track) = track;
-    let media_content_path = track.media_source.content.link.path.clone();
-    let outcome = repo
-        .replace_track_by_media_source_content_path(collection_id, params, track)
-        .inspect_err(|err| {
-            log::warn!("Failed to replace track by URI '{media_content_path}': {err}");
-        })?;
-    Ok(Outcome::from_replace_outcome(outcome, params.mode))
 }
 
 /// Replace a track that has already been loaded within the same transaction.
@@ -123,44 +95,17 @@ pub fn replace_loaded_collected_track<Repo>(
     params: ReplaceParams,
     track: ValidatedInput,
     loaded: Option<LoadedTrack>,
-) -> Result<Outcome>
+) -> Result<ReplaceOutcome>
 where
     Repo: TrackCollectionRepo,
 {
     let ValidatedInput(track) = track;
     let media_content_path = track.media_source.content.link.path.clone();
-    let outcome = repo
-        .replace_loaded_track(collection_id, params, track, loaded)
+    repo.replace_loaded_track(collection_id, params, track, loaded)
         .inspect_err(|err| {
             log::warn!("Failed to replace track by URI '{media_content_path}': {err}");
-        })?;
-    Ok(Outcome::from_replace_outcome(outcome, params.mode))
-}
-
-impl Outcome {
-    fn from_replace_outcome(outcome: ReplaceOutcome, mode: ReplaceMode) -> Self {
-        match outcome {
-            ReplaceOutcome::Unchanged(media_source_id, _, entity) => {
-                Self::Unchanged(media_source_id, entity)
-            }
-            ReplaceOutcome::Created(media_source_id, _, entity) => {
-                debug_assert_ne!(ReplaceMode::UpdateOnly, mode);
-                Self::Created(media_source_id, entity)
-            }
-            ReplaceOutcome::Updated(media_source_id, _, entity) => {
-                debug_assert_ne!(ReplaceMode::CreateOnly, mode);
-                Self::Updated(media_source_id, entity)
-            }
-            ReplaceOutcome::NotCreated(track) => {
-                debug_assert_eq!(ReplaceMode::UpdateOnly, mode);
-                Self::NotCreated(track)
-            }
-            ReplaceOutcome::NotUpdated(media_source_id, _, track) => {
-                debug_assert_eq!(ReplaceMode::CreateOnly, mode);
-                Self::NotUpdated(media_source_id, track)
-            }
-        }
-    }
+        })
+        .map_err(Into::into)
 }
 
 #[cfg(all(feature = "media-file", not(target_family = "wasm")))]
@@ -182,10 +127,7 @@ where
         track::tag::{FACET_ID_COMMENT, FACET_ID_GROUPING},
     };
 
-    use crate::{
-        Error,
-        collection::vfs::{ContentPathContext, RepoContext},
-    };
+    use crate::{Error, collection::vfs::RepoContext};
 
     let Params {
         mode: replace_mode,
@@ -196,13 +138,19 @@ where
     } = params;
     let (collection_id, content_path_resolver) = if *resolve_path_from_url {
         let RepoContext {
-            record_id,
-            content_path: ContentPathContext { resolver, .. },
+            collection_id,
+            resolver,
+            ..
         } = RepoContext::resolve(repo, collection_uid, None)?;
-        (record_id, resolver)
+        (collection_id, resolver)
     } else {
         let collection_id = repo.resolve_collection_id(collection_uid)?;
         (collection_id, None)
+    };
+    let replace_params = ReplaceParams {
+        mode: *replace_mode,
+        preserve_collected_at: *preserve_collected_at,
+        update_last_synchronized_rev: *update_last_synchronized_rev,
     };
     let mut summary = Summary::default();
     for validated_track in validated_track_iter {
@@ -241,17 +189,13 @@ where
             }
             track.tags = tags_map.canonicalize_into();
         }
-        let outcome = replace_collected_track_by_media_source_content_path(
-            repo,
-            collection_id,
-            ReplaceParams {
-                mode: *replace_mode,
-                preserve_collected_at: *preserve_collected_at,
-                update_last_synchronized_rev: *update_last_synchronized_rev,
-            },
-            ValidatedInput(track),
-        )?;
-        outcome.update_summary(&mut summary);
+        let media_content_path = track.media_source.content.link.path.clone();
+        let outcome = repo
+            .replace_track_by_media_source_content_path(collection_id, replace_params, track)
+            .inspect_err(|err| {
+                log::warn!("Failed to replace track by URI '{media_content_path}': {err}");
+            })?;
+        update_summary(&mut summary, outcome);
     }
     Ok(summary)
 }

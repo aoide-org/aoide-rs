@@ -18,6 +18,5 @@ pub fn find_unsynchronized(
     pagination: &Pagination,
 ) -> Result<Vec<UnsynchronizedTrackEntity>> {
     let mut repo = RepoConnection::new(connection);
-    uc::find_unsynchronized_with_params(&mut repo, collection_uid, params, pagination)
-        .map_err(Into::into)
+    uc::find_unsynchronized(&mut repo, collection_uid, params, pagination).map_err(Into::into)
 }

@@ -11,12 +11,11 @@ use aoide_core::{
     track::actor::Role as ActorRole,
 };
 use aoide_core_api::{
-    SortDirection,
-    filter::{DateTimePredicate, NumericPredicate},
+    Pagination, PaginationLimit, SortDirection,
+    filter::NumericPredicate,
     track::search::{
-        ActorPhraseFilter, ConditionFilter, DateTimeField, DateTimeFieldFilter, Filter,
-        NumericField, NumericFieldFilter, PhraseFieldFilter, Scope, SortField, SortOrder,
-        StringField, TitlePhraseFilter,
+        ActorPhraseFilter, ConditionFilter, Filter, NumericField, NumericFieldFilter,
+        PhraseFieldFilter, Scope, SortField, SortOrder, StringField, TitlePhraseFilter,
     },
 };
 use aoide_repo::{CollectionId, RepoResult, TrackId, track::CollectionRepo as TrackCollectionRepo};
@@ -68,7 +67,25 @@ impl Default for Params {
     }
 }
 
-#[expect(clippy::too_many_lines)] // TODO
+fn artist_filter(scope: Scope, artist: Option<&str>) -> Option<Filter> {
+    let artist = artist.map(str::trim).filter(|artist| !artist.is_empty())?;
+    Some(Filter::ActorPhrase(ActorPhraseFilter {
+        scope: Some(scope),
+        roles: vec![ActorRole::Artist],
+        name_terms: vec![artist.to_owned()],
+        ..Default::default()
+    }))
+}
+
+fn title_filter(scope: Scope, title: Option<&str>) -> Option<Filter> {
+    let title = title.map(str::trim).filter(|title| !title.is_empty())?;
+    Some(Filter::TitlePhrase(TitlePhraseFilter {
+        scope: Some(scope),
+        name_terms: vec![title.to_owned()],
+        ..Default::default()
+    }))
+}
+
 pub fn find_duplicates<Repo>(
     repo: &mut Repo,
     collection_id: CollectionId,
@@ -85,85 +102,26 @@ where
         max_results,
     } = params;
     let mut all_filters = Vec::with_capacity(10);
-    if search_flags.contains(SearchFlags::TRACK_ARTIST)
-        && let Some(track_artist) = track.track_artist()
-    {
-        let track_artist = track_artist.trim();
-        if !track_artist.is_empty() {
-            all_filters.push(Filter::ActorPhrase(ActorPhraseFilter {
-                scope: Some(Scope::Track),
-                roles: vec![ActorRole::Artist],
-                name_terms: vec![track_artist.to_owned()],
-                ..Default::default()
-            }));
-        }
+    if search_flags.contains(SearchFlags::TRACK_ARTIST) {
+        all_filters.extend(artist_filter(Scope::Track, track.track_artist()));
     }
-    if search_flags.contains(SearchFlags::TRACK_TITLE)
-        && let Some(track_title) = track.track_title()
-    {
-        let track_title = track_title.trim();
-        if !track_title.is_empty() {
-            all_filters.push(Filter::TitlePhrase(TitlePhraseFilter {
-                scope: Some(Scope::Track),
-                name_terms: vec![track_title.to_owned()],
-                ..Default::default()
-            }));
-        }
+    if search_flags.contains(SearchFlags::TRACK_TITLE) {
+        all_filters.extend(title_filter(Scope::Track, track.track_title()));
     }
-    if search_flags.contains(SearchFlags::ALBUM_ARTIST)
-        && let Some(album_artist) = track.album_artist()
-    {
-        let album_artist = album_artist.trim();
-        if !album_artist.is_empty() {
-            all_filters.push(Filter::ActorPhrase(ActorPhraseFilter {
-                scope: Some(Scope::Album),
-                roles: vec![ActorRole::Artist],
-                name_terms: vec![album_artist.to_owned()],
-                ..Default::default()
-            }));
-        }
+    if search_flags.contains(SearchFlags::ALBUM_ARTIST) {
+        all_filters.extend(artist_filter(Scope::Album, track.album_artist()));
     }
-    if search_flags.contains(SearchFlags::ALBUM_TITLE)
-        && let Some(album_title) = track.album_title()
-    {
-        let album_title = album_title.trim();
-        if !album_title.is_empty() {
-            all_filters.push(Filter::TitlePhrase(TitlePhraseFilter {
-                scope: Some(Scope::Album),
-                name_terms: vec![album_title.to_owned()],
-                ..Default::default()
-            }));
-        }
+    if search_flags.contains(SearchFlags::ALBUM_TITLE) {
+        all_filters.extend(title_filter(Scope::Album, track.album_title()));
     }
     if search_flags.contains(SearchFlags::RECORDED_AT) {
-        all_filters.push(if let Some(recorded_at) = track.recorded_at {
-            Filter::recorded_at_equals(recorded_at)
-        } else {
-            Filter::DateTime(DateTimeFieldFilter {
-                field: DateTimeField::RecordedAt,
-                predicate: DateTimePredicate::Equal(None),
-            })
-        });
+        all_filters.push(Filter::recorded_at_equals(track.recorded_at));
     }
     if search_flags.contains(SearchFlags::RELEASED_AT) {
-        all_filters.push(if let Some(released_at) = track.released_at {
-            Filter::released_at_equals(released_at)
-        } else {
-            Filter::DateTime(DateTimeFieldFilter {
-                field: DateTimeField::ReleasedAt,
-                predicate: DateTimePredicate::Equal(None),
-            })
-        });
+        all_filters.push(Filter::released_at_equals(track.released_at));
     }
     if search_flags.contains(SearchFlags::RELEASED_ORIG_AT) {
-        all_filters.push(if let Some(released_orig_at) = track.released_orig_at {
-            Filter::released_at_equals(released_orig_at)
-        } else {
-            Filter::DateTime(DateTimeFieldFilter {
-                field: DateTimeField::ReleasedOrigAt,
-                predicate: DateTimePredicate::Equal(None),
-            })
-        });
+        all_filters.push(Filter::released_orig_at_equals(track.released_orig_at));
     }
     if search_flags.contains(SearchFlags::SOURCE_TRACKED) {
         all_filters.push(Filter::Condition(ConditionFilter::SourceTracked));
@@ -191,10 +149,15 @@ where
         field: SortField::CollectedAt,
         direction: SortDirection::Descending,
     }];
+    // One more result than requested, because the track itself might be included.
+    let pagination = Pagination {
+        limit: Some(max_results.get() as PaginationLimit + 1),
+        offset: None,
+    };
     let mut candidates = Vec::new();
     repo.search_tracks(
         collection_id,
-        &Default::default(),
+        &pagination,
         Some(&filter),
         &order,
         &mut candidates,

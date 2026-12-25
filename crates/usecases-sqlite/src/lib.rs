@@ -49,7 +49,7 @@ impl From<uc::Error> for Error {
     fn from(err: uc::Error) -> Self {
         use uc::Error as From;
         match err {
-            From::Input(uc::InputError(err)) => Self::Input(err),
+            From::Input(err) => Self::Input(err),
             From::MediaFile(err) => Self::MediaFile(err),
             From::Io(err) => Self::Io(err),
             From::Repository(err) => Self::Repository(err),

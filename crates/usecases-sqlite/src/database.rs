@@ -15,10 +15,7 @@ pub fn migrate_schema(connection: &mut DbConnection) -> Result<()> {
     // within a transaction scope.
     // See also: https://www.sqlite.org/pragma.html#pragma_foreign_keys
     connection.set_foreign_keys_enabled(false)?;
-    for migration_version in run_migrations(connection)
-        .map_err(|err| anyhow::anyhow!(err))
-        .map_err(Error::DatabaseMigration)?
-    {
+    for migration_version in run_migrations(connection).map_err(Error::DatabaseMigration)? {
         log::info!("Applied migration '{migration_version}'");
     }
     // Re-enable foreign key constraints.

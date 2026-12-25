@@ -16,7 +16,7 @@ use crate::{
     SortDirection,
     filter::{
         DateTimePredicate, FilterModifier, NumericPredicate, NumericValue, ScalarFieldFilter,
-        StringFilter, StringPredicate,
+        StringFilter,
     },
     media::source::ResolveUrlFromContentPath,
     tag,
@@ -83,11 +83,6 @@ pub struct PhraseFieldFilter {
     // ["tt, ll"] will both match "Patti LaBelle". An empty
     // argument matches empty as well as missing/null fields.
     pub terms: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceFilterBorrowed<'s> {
-    pub path: StringPredicate<'s>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -182,32 +177,52 @@ pub enum Filter {
 }
 
 impl Filter {
-    #[must_use]
-    pub fn recorded_at_equals(recorded_at: DateOrDateTime) -> Self {
-        match recorded_at {
-            DateOrDateTime::DateTime(dt) => Self::DateTime(DateTimeFieldFilter {
-                field: DateTimeField::RecordedAt,
-                predicate: DateTimePredicate::Equal(Some(dt)),
-            }),
-            DateOrDateTime::Date(date) => Self::Numeric(NumericFieldFilter {
-                field: NumericField::RecordedAtDate,
-                predicate: NumericPredicate::Equal(Some(date.value().into())),
-            }),
-        }
+    fn date_or_date_time_equals(
+        date_field: NumericField,
+        date_time_field: DateTimeField,
+        value: Option<DateOrDateTime>,
+    ) -> Self {
+        let date_time = match value {
+            Some(DateOrDateTime::Date(date)) => {
+                return Self::Numeric(NumericFieldFilter {
+                    field: date_field,
+                    predicate: NumericPredicate::Equal(Some(date.value().into())),
+                });
+            }
+            Some(DateOrDateTime::DateTime(date_time)) => Some(date_time),
+            None => None,
+        };
+        Self::DateTime(DateTimeFieldFilter {
+            field: date_time_field,
+            predicate: DateTimePredicate::Equal(date_time),
+        })
     }
 
     #[must_use]
-    pub fn released_at_equals(released_at: DateOrDateTime) -> Self {
-        match released_at {
-            DateOrDateTime::DateTime(dt) => Self::DateTime(DateTimeFieldFilter {
-                field: DateTimeField::ReleasedAt,
-                predicate: DateTimePredicate::Equal(Some(dt)),
-            }),
-            DateOrDateTime::Date(date) => Self::Numeric(NumericFieldFilter {
-                field: NumericField::ReleasedAtDate,
-                predicate: NumericPredicate::Equal(Some(date.value().into())),
-            }),
-        }
+    pub fn recorded_at_equals(recorded_at: Option<DateOrDateTime>) -> Self {
+        Self::date_or_date_time_equals(
+            NumericField::RecordedAtDate,
+            DateTimeField::RecordedAt,
+            recorded_at,
+        )
+    }
+
+    #[must_use]
+    pub fn released_at_equals(released_at: Option<DateOrDateTime>) -> Self {
+        Self::date_or_date_time_equals(
+            NumericField::ReleasedAtDate,
+            DateTimeField::ReleasedAt,
+            released_at,
+        )
+    }
+
+    #[must_use]
+    pub fn released_orig_at_equals(released_orig_at: Option<DateOrDateTime>) -> Self {
+        Self::date_or_date_time_equals(
+            NumericField::ReleasedOrigAtDate,
+            DateTimeField::ReleasedOrigAt,
+            released_orig_at,
+        )
     }
 
     #[must_use]

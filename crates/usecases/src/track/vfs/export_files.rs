@@ -15,9 +15,7 @@ use url::Url;
 use walkdir::WalkDir;
 
 use aoide_core::{
-    CollectionUid, TrackEntity,
-    media::content::{ContentPathConfig, resolver::vfs::VfsResolver},
-    util::url::BaseUrl,
+    CollectionUid, TrackEntity, media::content::resolver::vfs::VfsResolver, util::url::BaseUrl,
 };
 use aoide_core_api::{
     Pagination, SortDirection,
@@ -25,7 +23,7 @@ use aoide_core_api::{
 };
 use aoide_repo::{RecordCollector, ReservableRecordCollector};
 
-use crate::{Error, Result};
+use crate::{Error, Result, collection::vfs::RepoContext};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum MatchFiles {
@@ -56,21 +54,6 @@ pub struct ExportTrackFilesOutcome {
     pub skipped: u64,
     pub failed: Vec<ExportTrackFileFailed>,
     pub purged: Option<u64>,
-}
-
-impl ExportTrackFilesOutcome {
-    #[must_use]
-    #[expect(clippy::missing_panics_doc)] // Should never panic according to the const_assert.
-    pub fn total_count(&self) -> u64 {
-        let Self {
-            exported,
-            skipped,
-            failed,
-            purged,
-        } = self;
-        const_assert!(std::mem::size_of::<usize>() <= std::mem::size_of::<u64>());
-        exported + skipped + u64::try_from(failed.len()).unwrap() + purged.unwrap_or(0)
-    }
 }
 
 #[derive(Debug)]
@@ -144,35 +127,23 @@ impl TrackFileExporter {
 /// Chunk size for comparing file contents.
 const COMPARE_CHUNK_SIZE: usize = 64 * 1024;
 
-/// Read until the buffer is full or the end of the file is reached.
-///
-/// Returns the number of bytes read. Only less than the buffer size
-/// at the end of the file.
-fn read_full(reader: &mut impl Read, mut buf: &mut [u8]) -> io::Result<usize> {
-    let buf_len = buf.len();
-    while !buf.is_empty() {
-        match reader.read(buf) {
-            Ok(0) => break,
-            Ok(n) => buf = &mut buf[n..],
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(buf_len - buf.len())
-}
-
 fn is_reader_content_eq(mut source: impl Read, mut target: impl Read) -> io::Result<bool> {
-    let mut source_buf = vec![0; COMPARE_CHUNK_SIZE];
-    let mut target_buf = vec![0; COMPARE_CHUNK_SIZE];
+    let mut source_buf = Vec::with_capacity(COMPARE_CHUNK_SIZE);
+    let mut target_buf = Vec::with_capacity(COMPARE_CHUNK_SIZE);
     loop {
-        let source_len = read_full(&mut source, &mut source_buf)?;
-        let target_len = read_full(&mut target, &mut target_buf)?;
-        if source_buf[..source_len] != target_buf[..target_len] {
+        // Only less than a full chunk is read at the end of the file.
+        for (reader, buf) in [
+            (&mut source as &mut dyn Read, &mut source_buf),
+            (&mut target, &mut target_buf),
+        ] {
+            buf.clear();
+            reader.take(COMPARE_CHUNK_SIZE as u64).read_to_end(buf)?;
+        }
+        if source_buf != target_buf {
             return Ok(false);
         }
-        if source_len == 0 {
+        if source_buf.is_empty() {
             // Both files have been read completely.
-            debug_assert_eq!(target_len, 0);
             return Ok(true);
         }
     }
@@ -370,23 +341,8 @@ pub fn export_files<R>(
 where
     R: aoide_repo::collection::EntityRepo + aoide_repo::track::CollectionRepo,
 {
-    let (collection_record_header, collection_entity_with_summary) = crate::collection::load_one(
-        repo,
-        collection_uid,
-        aoide_core_api::collection::LoadScope::Entity,
-    )?;
-    let source_path_resolver = if let ContentPathConfig::VirtualFilePath(config) =
-        &collection_entity_with_summary
-            .entity
-            .body
-            .media_source_config
-            .content_path
-    {
-        VfsResolver::with_root_url(config.root_url.clone())
-    } else {
-        return Err(Error::Other(anyhow!("unsupported config path config")));
-    };
-    let collection_id = collection_record_header.id;
+    let (collection_id, resolver) = RepoContext::resolve_vfs(repo, collection_uid, None)?;
+    let source_path_resolver = resolver.canonical_resolver().clone();
     let limit = batch_size.unwrap_or(u64::MAX);
     // Pagination requires a total order. Content paths are unique within a collection.
     let order = [SortOrder {
@@ -401,14 +357,8 @@ where
             limit: Some(limit),
             offset: Some(offset),
         };
-        let batch_count = crate::track::search::search(
-            repo,
-            collection_id,
-            &pagination,
-            filter,
-            &order,
-            &mut exporter,
-        )?;
+        let batch_count =
+            repo.search_tracks(collection_id, &pagination, filter, &order, &mut exporter)?;
         let batch_count = u64::try_from(batch_count).map_err(|err| Error::Other(err.into()))?;
         debug_assert!(batch_count <= limit);
         if batch_count == 0 || batch_count < limit {
@@ -452,16 +402,53 @@ fn purge_other_files_in_target(
     canonical_paths: &mut CanonicalPaths,
     canonical_target_paths: &HashSet<PathBuf>,
 ) -> u64 {
-    let mut keep_file = |dir_entry: &walkdir::DirEntry| {
+    // Resolve and follow symlinks.
+    const FOLLOW_LINKS: bool = true;
+    // The file type of entries refers to the target when following symlinks.
+    const_assert!(FOLLOW_LINKS);
+    let mut purged = 0;
+    let walkdir = WalkDir::new(canonical_target_root_path).follow_links(FOLLOW_LINKS);
+    for dir_entry in walkdir {
+        let dir_entry = match &dir_entry {
+            Ok(dir_entry) => dir_entry,
+            Err(err) => {
+                log::warn!("Failed to visit directory entry: {err}");
+                continue;
+            }
+        };
         let file_path = dir_entry.path();
-        keep_file_path(
+        if !dir_entry.file_type().is_file() {
+            // Only purge regular files and nothing else.
+            log::debug!(
+                "Ignore directory entry for \"{file_path}\"",
+                file_path = file_path.display()
+            );
+            continue;
+        }
+        let canonical_file_path =
+            canonical_paths.canonicalize_file_path(file_path, dir_entry.path_is_symlink());
+        if keep_file_path(
             file_path,
-            canonical_paths.canonicalize_file_path(file_path, dir_entry.path_is_symlink()),
+            canonical_file_path,
             canonical_target_root_path,
             canonical_target_paths,
-        )
-    };
-    purge_files(canonical_target_root_path, &mut keep_file)
+        ) {
+            continue;
+        }
+        log::info!(
+            "Remove file \"{file_path}\"",
+            file_path = file_path.display()
+        );
+        if let Err(err) = fs::remove_file(file_path) {
+            log::warn!(
+                "Failed to remove file \"{file_path}\": {err}",
+                file_path = file_path.display()
+            );
+            continue;
+        }
+        purged += 1;
+    }
+    purged
 }
 
 fn keep_file_path(
@@ -491,49 +478,6 @@ fn keep_file_path(
             true
         }
     }
-}
-
-fn purge_files(root_path: &Path, keep_file: &mut impl FnMut(&walkdir::DirEntry) -> bool) -> u64 {
-    // Resolve and follow symlinks.
-    const FOLLOW_LINKS: bool = true;
-    // The file type of entries refers to the target when following symlinks.
-    const_assert!(FOLLOW_LINKS);
-    let mut purged = 0;
-    let walkdir = WalkDir::new(root_path).follow_links(FOLLOW_LINKS);
-    for dir_entry in walkdir {
-        let dir_entry = match &dir_entry {
-            Ok(dir_entry) => dir_entry,
-            Err(err) => {
-                log::warn!("Failed to visit directory entry: {err}");
-                continue;
-            }
-        };
-        let file_path = dir_entry.path();
-        if !dir_entry.file_type().is_file() {
-            // Only purge regular files and nothing else.
-            log::debug!(
-                "Ignore directory entry for \"{file_path}\"",
-                file_path = file_path.display()
-            );
-            continue;
-        }
-        if keep_file(dir_entry) {
-            continue;
-        }
-        log::info!(
-            "Remove file \"{file_path}\"",
-            file_path = file_path.display()
-        );
-        if let Err(err) = fs::remove_file(file_path) {
-            log::warn!(
-                "Failed to remove file \"{file_path}\": {err}",
-                file_path = file_path.display()
-            );
-            continue;
-        }
-        purged += 1;
-    }
-    purged
 }
 
 #[cfg(test)]

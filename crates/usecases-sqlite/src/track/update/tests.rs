@@ -97,7 +97,7 @@ impl Fixture {
             &mut self.connection,
             &self.collection_uid,
             [ContentPath::new(FILE_NAME.into())],
-            1,
+            Some(1),
             &params,
             &std::convert::identity,
             &AtomicBool::new(false),

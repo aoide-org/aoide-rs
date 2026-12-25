@@ -24,10 +24,8 @@ pub fn create(
     connection: &mut DbConnection,
     new_collection: Collection,
 ) -> Result<CollectionEntity> {
-    let created_entity = uc::create_entity(new_collection)?;
     let mut repo = RepoConnection::new(connection);
-    uc::store_created_entity(&mut repo, &created_entity)?;
-    Ok(created_entity)
+    uc::create(&mut repo, new_collection).map_err(Into::into)
 }
 
 pub fn update(
@@ -35,10 +33,8 @@ pub fn update(
     entity_header: CollectionHeader,
     modified_collection: Collection,
 ) -> Result<CollectionEntity> {
-    let updated_entity = uc::update_entity(entity_header, modified_collection)?;
     let mut repo = RepoConnection::new(connection);
-    uc::store_updated_entity(&mut repo, &updated_entity)?;
-    Ok(updated_entity)
+    uc::update(&mut repo, entity_header, modified_collection).map_err(Into::into)
 }
 
 pub fn purge(connection: &mut DbConnection, entity_uid: &CollectionUid) -> Result<()> {
@@ -85,8 +81,8 @@ pub fn resolve_content_path_from_url(
     content_url: &Url,
 ) -> Result<Option<ContentPath<'static>>> {
     let mut repo = RepoConnection::new(connection);
-    let repo_ctx = RepoContext::resolve_override(&mut repo, entity_uid, None, None)?;
-    let Some(content_path_resolver) = &repo_ctx.content_path.resolver else {
+    let repo_ctx = RepoContext::resolve(&mut repo, entity_uid, None)?;
+    let Some(content_path_resolver) = &repo_ctx.resolver else {
         return Ok(None);
     };
     content_path_resolver
@@ -102,8 +98,8 @@ pub fn resolve_url_from_content_path(
     override_root_url: Option<BaseUrl>,
 ) -> Result<Option<Url>> {
     let mut repo = RepoConnection::new(connection);
-    let repo_ctx = RepoContext::resolve_override(&mut repo, entity_uid, None, override_root_url)?;
-    let Some(content_path_resolver) = &repo_ctx.content_path.resolver else {
+    let repo_ctx = RepoContext::resolve_override(&mut repo, entity_uid, override_root_url)?;
+    let Some(content_path_resolver) = &repo_ctx.resolver else {
         return Ok(None);
     };
     content_path_resolver

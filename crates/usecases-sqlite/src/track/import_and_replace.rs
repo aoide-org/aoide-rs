@@ -10,8 +10,7 @@ use crate::{RepoConnection, Result};
 
 mod uc {
     pub(super) use aoide_usecases::track::import_and_replace::{
-        Outcome, Params, import_and_replace_by_local_file_path_from_directory,
-        import_and_replace_many_by_local_file_path,
+        Outcome, Params, import_and_replace_many_by_local_file_path,
     };
 }
 
@@ -19,7 +18,7 @@ pub fn import_and_replace_many_by_local_file_path<InterceptImportedTrackFn>(
     connection: &mut DbConnection,
     collection_uid: &CollectionUid,
     content_path_iter: impl IntoIterator<Item = ContentPath<'static>>,
-    expected_content_path_count: impl Into<Option<usize>>,
+    expected_content_path_count: Option<usize>,
     params: &uc::Params,
     intercept_imported_track_fn: &InterceptImportedTrackFn,
     abort_flag: &AtomicBool,
@@ -33,30 +32,7 @@ where
         collection_uid,
         params,
         content_path_iter,
-        expected_content_path_count.into(),
-        intercept_imported_track_fn,
-        abort_flag,
-    )
-    .map_err(Into::into)
-}
-
-pub fn import_and_replace_by_local_file_path_from_directory<InterceptImportedTrackFn>(
-    connection: &mut DbConnection,
-    collection_uid: &CollectionUid,
-    params: &uc::Params,
-    source_dir_path: &ContentPath<'_>,
-    intercept_imported_track_fn: &InterceptImportedTrackFn,
-    abort_flag: &AtomicBool,
-) -> Result<uc::Outcome>
-where
-    InterceptImportedTrackFn: Fn(Track) -> Track + Send,
-{
-    let mut repo = RepoConnection::new(connection);
-    uc::import_and_replace_by_local_file_path_from_directory(
-        &mut repo,
-        collection_uid,
-        source_dir_path,
-        params,
+        expected_content_path_count,
         intercept_imported_track_fn,
         abort_flag,
     )

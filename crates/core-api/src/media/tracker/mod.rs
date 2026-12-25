@@ -29,23 +29,11 @@ pub enum DirTrackingStatus {
 }
 
 impl DirTrackingStatus {
-    /// Determine if an entry is stale.
-    #[must_use]
-    pub const fn is_stale(self) -> bool {
-        match self {
-            Self::Outdated | Self::Added | Self::Modified => true,
-            Self::Current | Self::Orphaned => false,
-        }
-    }
-
     /// Determine if an entry is stale and requires further processing.
     #[must_use]
     pub const fn is_pending(self) -> bool {
         match self {
-            Self::Added | Self::Modified => {
-                debug_assert!(self.is_stale());
-                true
-            }
+            Self::Added | Self::Modified => true,
             Self::Current | Self::Outdated | Self::Orphaned => false,
         }
     }

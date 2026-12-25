@@ -12,67 +12,53 @@ use aoide_core::{
 };
 use aoide_core_api::{Pagination, playlist::EntityWithEntriesSummary};
 use aoide_repo::{
-    RepoResult, ReservableRecordCollector,
+    ReservableRecordCollector,
     collection::EntityRepo as CollectionRepo,
     playlist::{CollectionFilter as RepoCollectionFilter, EntityRepo, KindFilter, RecordHeader},
 };
 
-use crate::{Error, InputResult, Result};
+use crate::{Error, Result};
 
 pub mod entries;
 
-#[derive(Debug)]
-pub struct ValidatedInput(Playlist);
-
-pub fn validate_input(playlist: Playlist) -> InputResult<ValidatedInput> {
-    if let Err(err) = playlist.validate() {
-        return Err(anyhow::anyhow!("invalid playlist input: {err:?}").into());
-    }
-    Ok(ValidatedInput(playlist))
+fn validate_input(playlist: &Playlist) -> Result<()> {
+    playlist
+        .validate()
+        .map_err(|err| Error::Input(anyhow!("invalid playlist input: {err:?}")))
 }
 
-pub fn create_entity(new_playlist: Playlist) -> Result<PlaylistEntity> {
-    let ValidatedInput(playlist) = validate_input(new_playlist)?;
-    let header = PlaylistHeader::initial_random();
-    let entity = PlaylistEntity::new(header, playlist);
-    Ok(entity)
-}
-
-pub fn store_created_entity<Repo>(
+pub fn create<Repo>(
     repo: &mut Repo,
     collection_uid: Option<&CollectionUid>,
-    entity: &PlaylistEntity,
-) -> RepoResult<()>
+    new_playlist: Playlist,
+) -> Result<PlaylistEntity>
 where
     Repo: CollectionRepo + EntityRepo,
 {
+    validate_input(&new_playlist)?;
+    let header = PlaylistHeader::initial_random();
+    let created_entity = PlaylistEntity::new(header, new_playlist);
     let collection_id = collection_uid
         .map(|uid| repo.resolve_collection_id(uid))
         .transpose()?;
     let created_at = UtcDateTimeMs::now();
-    repo.insert_playlist_entity(collection_id, created_at, entity)?;
-    Ok(())
+    repo.insert_playlist_entity(collection_id, created_at, &created_entity)?;
+    Ok(created_entity)
 }
 
-pub fn update_entity(hdr: PlaylistHeader, modified_playlist: Playlist) -> Result<PlaylistEntity> {
-    let ValidatedInput(playlist) = validate_input(modified_playlist)?;
+pub fn update(
+    repo: &mut impl EntityRepo,
+    hdr: PlaylistHeader,
+    modified_playlist: Playlist,
+) -> Result<PlaylistEntity> {
+    validate_input(&modified_playlist)?;
     let next_hdr = hdr
         .next_rev()
         .ok_or_else(|| Error::Other(anyhow!("no next revision")))?;
-    let updated_entity = PlaylistEntity::new(next_hdr, playlist);
-    Ok(updated_entity)
-}
-
-pub fn store_updated_entity<Repo>(
-    repo: &mut Repo,
-    updated_entity: &PlaylistEntity,
-) -> RepoResult<()>
-where
-    Repo: EntityRepo,
-{
+    let updated_entity = PlaylistEntity::new(next_hdr, modified_playlist);
     let updated_at = UtcDateTimeMs::now();
-    repo.update_playlist_entity_revision(updated_at, updated_entity)?;
-    Ok(())
+    repo.update_playlist_entity_revision(updated_at, &updated_entity)?;
+    Ok(updated_entity)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

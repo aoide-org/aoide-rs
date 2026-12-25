@@ -55,65 +55,12 @@ impl<'s> StringPredicate<'s> {
             Self::Prefix(inner) => Self::Prefix(Cow::Borrowed(inner)),
         }
     }
-
-    #[must_use]
-    pub fn into_owned(self) -> StringPredicate<'static> {
-        match self {
-            Self::StartsWith(inner) => StringPredicate::StartsWith(Cow::Owned(inner.into_owned())),
-            Self::StartsNotWith(inner) => {
-                StringPredicate::StartsNotWith(Cow::Owned(inner.into_owned()))
-            }
-            Self::EndsWith(inner) => StringPredicate::EndsWith(Cow::Owned(inner.into_owned())),
-            Self::EndsNotWith(inner) => {
-                StringPredicate::EndsNotWith(Cow::Owned(inner.into_owned()))
-            }
-            Self::Contains(inner) => StringPredicate::Contains(Cow::Owned(inner.into_owned())),
-            Self::ContainsNot(inner) => {
-                StringPredicate::ContainsNot(Cow::Owned(inner.into_owned()))
-            }
-            Self::Matches(inner) => StringPredicate::Matches(Cow::Owned(inner.into_owned())),
-            Self::MatchesNot(inner) => StringPredicate::MatchesNot(Cow::Owned(inner.into_owned())),
-            Self::Equals(inner) => StringPredicate::Equals(Cow::Owned(inner.into_owned())),
-            Self::EqualsNot(inner) => StringPredicate::EqualsNot(Cow::Owned(inner.into_owned())),
-            Self::Prefix(inner) => StringPredicate::Prefix(Cow::Owned(inner.into_owned())),
-        }
-    }
-
-    #[must_use]
-    pub fn clone_owned(&self) -> StringPredicate<'static> {
-        self.to_borrowed().into_owned()
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StringFilter<'s> {
     pub modifier: Option<FilterModifier>,
     pub value: Option<StringPredicate<'s>>,
-}
-
-impl<'s> StringFilter<'s> {
-    #[must_use]
-    pub fn to_borrowed(&'s self) -> Self {
-        let Self { modifier, value } = self;
-        Self {
-            modifier: *modifier,
-            value: value.as_ref().map(StringPredicate::to_borrowed),
-        }
-    }
-
-    #[must_use]
-    pub fn into_owned(self) -> StringFilter<'static> {
-        let Self { modifier, value } = self;
-        StringFilter {
-            modifier,
-            value: value.map(StringPredicate::into_owned),
-        }
-    }
-
-    #[must_use]
-    pub fn clone_owned(&self) -> StringFilter<'static> {
-        self.to_borrowed().into_owned()
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

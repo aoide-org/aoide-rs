@@ -66,16 +66,9 @@ impl SyncModeParams {
 #[derive(Debug, Clone, PartialEq)]
 #[expect(clippy::large_enum_variant)]
 pub enum ImportTrackFromFileOutcome {
-    Imported {
-        track: Track,
-        issues: Issues,
-    },
-    SkippedSynchronized {
-        content_rev: Option<ContentRevision>,
-    },
-    SkippedUnsynchronized {
-        content_rev: ContentRevision,
-    },
+    Imported { track: Track, issues: Issues },
+    SkippedSynchronized,
+    SkippedUnsynchronized,
     SkippedDirectory,
 }
 
@@ -108,9 +101,7 @@ pub fn import_track_from_file_path(
                     "Skipping reimport of file {path} that as already been imported once",
                     path = canonical_path.display(),
                 );
-                return Ok(ImportTrackFromFileOutcome::SkippedSynchronized {
-                    content_rev: new_content_rev,
-                });
+                return Ok(ImportTrackFromFileOutcome::SkippedSynchronized);
             }
         }
         SyncModeParams::Modified {
@@ -125,17 +116,13 @@ pub fn import_track_from_file_path(
                         "Skipping reimport of synchronized file {path}",
                         path = canonical_path.display(),
                     );
-                    return Ok(ImportTrackFromFileOutcome::SkippedSynchronized {
-                        content_rev: Some(new_content_rev),
-                    });
+                    return Ok(ImportTrackFromFileOutcome::SkippedSynchronized);
                 }
                 // If the existing information is synchronized or not only becomes
                 // relevant if an import is desired. Checking this later at this
                 // point can prevent some irrelevant warnings in the outer context.
                 if !is_synchronized {
-                    return Ok(ImportTrackFromFileOutcome::SkippedUnsynchronized {
-                        content_rev: new_content_rev,
-                    });
+                    return Ok(ImportTrackFromFileOutcome::SkippedUnsynchronized);
                 }
                 if old_content_rev.is_none() {
                     // Consider as modified even if no previous content revision is available.
@@ -152,7 +139,7 @@ pub fn import_track_from_file_path(
                      determined",
                     path = canonical_path.display(),
                 );
-                return Ok(ImportTrackFromFileOutcome::SkippedSynchronized { content_rev: None });
+                return Ok(ImportTrackFromFileOutcome::SkippedSynchronized);
             }
         }
         SyncModeParams::Always => {

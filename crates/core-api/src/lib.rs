@@ -27,34 +27,8 @@ pub struct Pagination {
 
 impl Pagination {
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            limit: None,
-            offset: None,
-        }
-    }
-
-    #[must_use]
-    pub const fn has_offset(&self) -> bool {
-        self.offset.is_some()
-    }
-
-    #[must_use]
-    pub const fn is_limited(&self) -> bool {
-        self.limit.is_some()
-    }
-
-    #[must_use]
     pub const fn is_paginated(&self) -> bool {
-        self.has_offset() || self.is_limited()
-    }
-
-    /// Mandatory offset
-    ///
-    /// Returns the offset if specified or 0 otherwise.
-    #[must_use]
-    pub fn mandatory_offset(&self) -> PaginationOffset {
-        self.offset.unwrap_or(0)
+        self.offset.is_some() || self.limit.is_some()
     }
 
     /// Mandatory limit

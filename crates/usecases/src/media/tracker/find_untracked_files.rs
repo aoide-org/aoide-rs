@@ -26,7 +26,7 @@ use aoide_repo::{
     media::tracker::Repo as MediaTrackerRepo,
 };
 
-use crate::{Error, Result, collection::vfs::RepoContext};
+use crate::{Result, collection::vfs::RepoContext};
 
 pub use super::FsTraversalProgressEvent as ProgressEvent;
 
@@ -94,7 +94,6 @@ impl<'a> visit::DirectoryVisitor for DirectoryVisitor<'a> {
     }
 }
 
-#[expect(clippy::missing_panics_doc)] // Never panics
 pub fn visit_directories<
     Repo: CollectionRepo + MediaTrackerRepo,
     ReportProgressFn: FnMut(ProgressEvent),
@@ -110,16 +109,11 @@ pub fn visit_directories<
         excluded_paths,
         max_depth,
     } = params;
-    let collection_ctx = RepoContext::resolve(repo, collection_uid, root_url.as_ref())?;
-    let Some(resolver) = &collection_ctx.content_path.resolver else {
-        let path_kind = collection_ctx.content_path.kind;
-        return Err(Error::Other(anyhow!(
-            "unsupported path kind: {path_kind:?}"
-        )));
-    };
+    let (collection_id, resolver) =
+        RepoContext::resolve_vfs(repo, collection_uid, root_url.as_ref())?;
     let mut directory_visitor = DirectoryVisitor {
-        collection_id: collection_ctx.record_id,
-        resolver,
+        collection_id,
+        resolver: &resolver,
         content_paths: Vec::new(),
     };
     let root_file_path = resolver.build_file_path(resolver.root_path());
@@ -154,11 +148,7 @@ pub fn visit_directories<
         }
     })?;
     let content_paths = directory_visitor.content_paths;
-    let (root_url, root_path) = collection_ctx
-        .content_path
-        .resolver
-        .map(RemappingVfsResolver::dismantle)
-        .expect("collection with path kind VFS");
+    let (root_url, root_path) = resolver.dismantle();
     Ok(Outcome {
         root_url,
         root_path,
