@@ -220,6 +220,39 @@ fn continues_with_the_next_track_in_the_queue() {
 }
 
 #[test]
+fn skipping_backwards() {
+    let ctx = Context::default();
+    let (msg_tx, msg_rx) = message_channel(&ctx);
+    // Loading fails, because the file does not exist. Waiting for this event
+    // ensures that the audio thread does not reset the position afterwards.
+    let load = |playback: &mut Playback, queue_index| {
+        playback.load(&msg_tx, queue_index);
+        msg_rx.recv().unwrap();
+    };
+    let later = RESTART_THRESHOLD + Duration::from_secs(1);
+
+    // A single track is restarted, regardless of the position.
+    let mut single = playback(1);
+    load(&mut single, 0);
+    for position in [Duration::from_secs(1), later] {
+        assert!(single.seek(position));
+        assert!(single.skip_to_previous(&msg_tx));
+        assert_eq!(Duration::ZERO, single.position());
+    }
+
+    let mut multiple = playback(2);
+    load(&mut multiple, 1);
+    assert!(multiple.seek(later));
+    assert!(multiple.skip_to_previous(&msg_tx));
+    assert_eq!(1, multiple.queue_index);
+    assert_eq!(Duration::ZERO, multiple.position());
+
+    // Shortly after the beginning.
+    assert!(multiple.skip_to_previous(&msg_tx));
+    assert_eq!(0, multiple.queue_index);
+}
+
+#[test]
 fn failure_pauses_the_playback() {
     let (msg_tx, _msg_rx) = message_channel(&Context::default());
     let mut playback = playback(2);

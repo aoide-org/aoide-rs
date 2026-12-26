@@ -23,6 +23,9 @@ use super::{MessageSender, Model, ModelMode, PlayerAction, render::track_list_it
 /// Moving the playhead smoothly doesn't require the full frame rate.
 const REPAINT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Skipping backwards after playing longer than this restarts the current track.
+const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
+
 const ARTWORK_SIZE: f32 = 40.0;
 
 const WAVEFORM_HEIGHT: f32 = 24.0;
@@ -176,7 +179,14 @@ impl Playback {
         true
     }
 
+    /// Jump back to the beginning of the current track or to the previous track.
+    ///
+    /// Skips to the previous track only shortly after the beginning, unless
+    /// there is none.
     pub(super) fn skip_to_previous(&mut self, msg_tx: &MessageSender) -> bool {
+        if self.loaded.is_some() && (!self.has_previous() || self.position() > RESTART_THRESHOLD) {
+            return self.seek(Duration::ZERO);
+        }
         if !self.has_previous() {
             return false;
         }
@@ -331,8 +341,11 @@ pub(super) fn render_player_panel(
 
 fn render_transport_buttons(ui: &mut Ui, msg_tx: &MessageSender, playback: &Playback) {
     if ui
-        .add_enabled(playback.has_previous(), Button::new("⏮"))
-        .on_hover_text("Previous track")
+        .add_enabled(
+            playback.loaded.is_some() || playback.has_previous(),
+            Button::new("⏮"),
+        )
+        .on_hover_text("Back to the beginning or to the previous track")
         .clicked()
     {
         msg_tx.send_action(PlayerAction::Previous);
