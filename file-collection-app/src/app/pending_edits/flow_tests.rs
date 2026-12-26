@@ -498,12 +498,8 @@ fn searching_while_fetching_still_lists_tracks() {
     ));
 }
 
-#[test]
-fn outdated_track_search_items_are_discarded_and_fetched_again() {
-    let mut flow = run_ui_paths(
-        "outdated_track_search_items_are_discarded_and_fetched_again",
-        false,
-    );
+/// Discard the track list while its items are still being collected.
+fn set_track_search_pending(flow: &mut Flow) {
     let (memo_delta, _) = flow
         .app
         .mdl
@@ -520,18 +516,15 @@ fn outdated_track_search_items_are_discarded_and_fetched_again() {
         unreachable!();
     };
     *track_list = None;
-    // The memo delta expects fetched entities that are not available anymore.
     *memo_state = MemoState::Pending {
         memo: Memo::default(),
         memo_delta,
         state_changed_again: false,
         pending_since: Instant::now(),
     };
-    flow.app
-        .msg_tx
-        .send_action(TrackSearchAction::ApplyPendingStateChange {
-            fetched_items: TrackSearchFetchedItems::Reset,
-        });
+}
+
+fn run_until_track_is_listed_again(flow: &mut Flow) {
     flow.run_until("track is listed again", |app| {
         matches!(
             &app.mdl.mode,
@@ -539,6 +532,48 @@ fn outdated_track_search_items_are_discarded_and_fetched_again() {
                 if !track_list.is_empty()
         )
     });
+}
+
+#[test]
+fn outdated_track_search_items_are_discarded_and_fetched_again() {
+    let mut flow = run_ui_paths(
+        "outdated_track_search_items_are_discarded_and_fetched_again",
+        false,
+    );
+    // The memo delta expects fetched entities that are not available anymore.
+    set_track_search_pending(&mut flow);
+    flow.app
+        .msg_tx
+        .send_action(TrackSearchAction::ApplyPendingStateChange {
+            fetched_items: TrackSearchFetchedItems::Reset,
+        });
+    run_until_track_is_listed_again(&mut flow);
+}
+
+#[test]
+fn repeating_the_search_while_pending_still_lists_tracks() {
+    let mut flow = run_ui_paths(
+        "repeating_the_search_while_pending_still_lists_tracks",
+        false,
+    );
+    set_track_search_pending(&mut flow);
+    // The search parameters and therefore the shared state remain unchanged.
+    flow.app
+        .msg_tx
+        .send_action(TrackSearchAction::Search(String::new()));
+    run_until_track_is_listed_again(&mut flow);
+}
+
+#[test]
+fn fetching_more_without_effect_while_pending_still_lists_tracks() {
+    let mut flow = run_ui_paths(
+        "fetching_more_without_effect_while_pending_still_lists_tracks",
+        false,
+    );
+    set_track_search_pending(&mut flow);
+    // All tracks have already been fetched.
+    flow.app.msg_tx.send_action(TrackSearchAction::FetchMore);
+    run_until_track_is_listed_again(&mut flow);
 }
 
 fn is_revert_finished(app: &App) -> bool {

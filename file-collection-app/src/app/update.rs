@@ -443,14 +443,14 @@ impl UpdateContext<'_> {
         } = track_search;
         let action_effect = match action {
             TrackSearchAction::Search(input) => {
-                memo_state.abort();
-                debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                library.search_tracks(&input)
+                let aborted = memo_state.abort();
+                let effect = library.search_tracks(&input);
+                replay_aborted_track_search_state_change(aborted, effect, msg_tx)
             }
             TrackSearchAction::FetchMore => {
-                memo_state.abort();
-                debug_assert!(matches!(memo_state, track_search::MemoState::Ready(_)));
-                library.fetch_more_track_search_results(rt)
+                let aborted = memo_state.abort();
+                let effect = library.fetch_more_track_search_results(rt);
+                replay_aborted_track_search_state_change(aborted, effect, msg_tx)
             }
             TrackSearchAction::AbortPendingStateChange => match memo_state.complete() {
                 Ok((memo, memo_delta)) => {
@@ -1827,6 +1827,25 @@ fn on_library_track_search_apply_pending_state_change(
         }
     }
     memo_state.apply_pending();
+    ActionEffect::MaybeChanged
+}
+
+/// Replay the state change after aborting it without changing the state.
+///
+/// Otherwise the aborted change would be lost, because no subsequent event is
+/// emitted if the state remains unchanged.
+fn replay_aborted_track_search_state_change(
+    aborted: bool,
+    effect: ActionEffect,
+    msg_tx: &MessageSender,
+) -> ActionEffect {
+    if !aborted || !matches!(effect, ActionEffect::Unchanged) {
+        return effect;
+    }
+    log::debug!("Replaying aborted track search state change");
+    drop(msg_tx.emit_event(library::Event::from(
+        library::track_search::Event::StateChanged,
+    )));
     ActionEffect::MaybeChanged
 }
 
