@@ -505,6 +505,27 @@ impl State {
         }
     }
 
+    /// Update the number of playlists in the summary.
+    ///
+    /// Playlists are modified without reloading the collection, which
+    /// would leave the summary outdated.
+    ///
+    /// Ignored if the collection is not ready or has changed in the meantime.
+    pub fn update_playlist_count(
+        &mut self,
+        entity_uid: &EntityUid,
+        total_count: u64,
+    ) -> ActionEffect {
+        let Self::Ready { entity, summary } = self else {
+            return ActionEffect::Unchanged;
+        };
+        if entity.hdr.uid != *entity_uid || summary.playlists.total_count == total_count {
+            return ActionEffect::Unchanged;
+        }
+        summary.playlists.total_count = total_count;
+        ActionEffect::Changed
+    }
+
     pub fn reset(&mut self) -> ActionEffect {
         if matches!(self, Self::Void) {
             return ActionEffect::Unchanged;
@@ -1015,6 +1036,12 @@ impl SharedState {
 
     pub fn reset(&self) -> ActionEffect {
         self.0.modify(State::reset)
+    }
+
+    /// See [`State::update_playlist_count()`].
+    pub fn update_playlist_count(&self, entity_uid: &EntityUid, total_count: u64) -> ActionEffect {
+        self.0
+            .modify(|state| state.update_playlist_count(entity_uid, total_count))
     }
 
     pub fn spawn_restoring_from_music_directory_task(

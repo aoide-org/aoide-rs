@@ -571,9 +571,16 @@ impl Library {
     where
         E: EventEmitter + Clone + 'static,
     {
+        let collection = Arc::clone(&self.shared_state.collection);
         self.spawn_collection_task(rt, event_emitter, |env, collection_uid| async move {
             let outcome =
                 playlist::run_task(&env, request_id, collection_uid, operation, selected_uid).await;
+            if let Ok(snapshot) = &outcome.snapshot {
+                let _ = collection.update_playlist_count(
+                    &outcome.collection_uid,
+                    snapshot.playlists.len() as u64,
+                );
+            }
             Event::PlaylistTaskFinished(Box::new(outcome))
         })
     }

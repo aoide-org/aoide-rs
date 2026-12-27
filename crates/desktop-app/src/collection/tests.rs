@@ -240,3 +240,24 @@ async fn restoring_with_nested_collections_should_report_a_conflict() {
     assert_eq!(1, candidates.len());
     assert_eq!(nested.entity_uid(), Some(&candidates[0].entity.hdr.uid));
 }
+
+#[test]
+fn update_playlist_count_only_of_the_ready_collection() {
+    let entity = new_entity();
+    let entity_uid = entity.hdr.uid.clone();
+    let mut state = State::Ready {
+        entity,
+        summary: new_summary(),
+    };
+
+    let effect = state.update_playlist_count(&new_entity().hdr.uid, 1);
+    assert!(matches!(effect, ActionEffect::Unchanged));
+
+    let effect = state.update_playlist_count(&entity_uid, 1);
+    assert!(matches!(effect, ActionEffect::Changed));
+    let (_, summary) = state.entity_with_summary().unwrap();
+    assert_eq!(1, summary.playlists.total_count);
+
+    let effect = state.update_playlist_count(&entity_uid, 1);
+    assert!(matches!(effect, ActionEffect::Unchanged));
+}
