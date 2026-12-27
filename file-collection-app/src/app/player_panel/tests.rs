@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2018-2026 Uwe Klotz <uwedotklotzatgmaildotcom> et al.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use audio_viz::{WaveformBin, WaveformFilterConfig};
+use audio_viz::{WaveformBin, WaveformFilter};
 use egui::{Panel, Pos2, RawInput};
 
 use crate::{
@@ -29,7 +29,7 @@ fn bin(energy: f32, low: f32, mid: f32, high: f32) -> FilteredWaveformBin {
 fn color_config(brightness: f32) -> SpectralColorConfig {
     SpectralColorConfig {
         brightness,
-        ..SpectralColorConfig::for_filter(&WaveformFilterConfig::default()).unwrap()
+        ..SpectralColorConfig::for_filter(&WaveformFilter::default())
     }
 }
 

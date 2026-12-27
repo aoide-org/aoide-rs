@@ -44,8 +44,8 @@ impl Waveform {
             sample_rate_hz: source.sample_rate().get() as f32,
             ..Default::default()
         };
-        let color_config = SpectralColorConfig::for_filter(&filter_config)?;
         let mut filter = WaveformFilter::new(filter_config)?;
+        let color_config = SpectralColorConfig::for_filter(&filter);
         let mut duration_secs = 0.0;
         let mut bins = Vec::new();
         let mut frame = Vec::new();
