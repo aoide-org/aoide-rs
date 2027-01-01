@@ -40,11 +40,8 @@ impl Waveform {
         mut source: impl Source,
         mut is_aborted: impl FnMut() -> bool,
     ) -> anyhow::Result<Option<Self>> {
-        let filter_config = WaveformFilterConfig {
-            sample_rate_hz: source.sample_rate().get() as f32,
-            ..Default::default()
-        };
-        let mut filter = WaveformFilter::new(filter_config)?;
+        let sample_rate_hz = source.sample_rate().get() as f32;
+        let mut filter = WaveformFilter::new(sample_rate_hz, WaveformFilterConfig::default())?;
         let color_config = SpectralColorConfig::for_filter(&filter);
         let mut duration_secs = 0.0;
         let mut bins = Vec::new();

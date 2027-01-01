@@ -39,12 +39,18 @@ const WAVEFORM_COLUMN_DISTANCE: f32 = 1.0;
 
 /// The number of adjacent columns on each side for blending colors.
 ///
-/// Chosen by taste for smooth transitions. Replaces the radius calculated by
-/// [`SpectralColorConfig::for_filter()`], which is only suitable for displaying
-/// one column per bin. Here each column usually covers many bins, because the
-/// whole track is displayed. [`SpectralColorConfig::blend_radius_for()`] would
-/// then disable blending for all but very short tracks.
-const WAVEFORM_BLEND_RADIUS: usize = 12;
+/// Chosen by taste for smooth transitions. Here each column usually covers many
+/// bins, because the whole track is displayed. Blending by duration with
+/// [`SpectralColorConfig::DEFAULT_BLEND_SECS`] would then have no effect for all
+/// but very short tracks.
+const WAVEFORM_BLEND_RADIUS: f64 = 12.0;
+
+/// The nominal resolution for blending colors.
+///
+/// Columns are used as the unit of time instead of seconds, i.e.
+/// [`SpectralColorConfig::blend_secs`] becomes a number of columns that does not
+/// depend on the duration of the track.
+const WAVEFORM_BLEND_VALS_PER_SEC: f64 = 1.0;
 
 /// The opacity at the upper edge, relative to the baseline.
 const WAVEFORM_EDGE_OPACITY: f32 = 0.45;
@@ -460,7 +466,7 @@ fn render_waveform(
             &waveform.bins,
             position_x,
             &SpectralColorConfig {
-                blend_radius: WAVEFORM_BLEND_RADIUS,
+                blend_secs: WAVEFORM_BLEND_RADIUS,
                 brightness,
                 ..waveform.color_config.clone()
             },
@@ -539,10 +545,8 @@ fn waveform_mesh(
     let num_columns = (rect.width() / WAVEFORM_COLUMN_DISTANCE) as usize;
     let columns = loudest_bins(bins, num_columns);
     let colors = blended_spectral_colors(
-        &columns
-            .iter()
-            .map(FilteredWaveformBin::energy)
-            .collect::<Vec<_>>(),
+        columns.iter().map(FilteredWaveformBin::energy),
+        WAVEFORM_BLEND_VALS_PER_SEC,
         color_config,
     );
     let mut mesh = Mesh::default();
