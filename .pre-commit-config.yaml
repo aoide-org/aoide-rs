@@ -8,8 +8,8 @@
 # Install or update pre-commit:
 # pip install -U pre-commit
 #
-# Update all pre-commit hooks that are used in this config:
-# pre-commit autoupdate
+# Update all pre-commit hooks that are used in this config (pinned to commit hashes):
+# pre-commit autoupdate --freeze
 #
 # Run pre-commit manually:
 # pre-commit run --all-files
@@ -24,7 +24,7 @@ default_stages:
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       - id: check-case-conflict
       - id: check-json
@@ -41,43 +41,43 @@ repos:
       - id: mixed-line-ending
       - id: trailing-whitespace
   - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
-    rev: v9.27.0
+    rev: 1f1ac45c93d1c2ce36b71330252c489a5f4f2724 # frozen: v9.27.0
     hooks:
       - id: commitlint
         stages:
           # Differs from default_stages (see above)
           - commit-msg
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.12.0.1
+    rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda # frozen: v0.12.0.1
     hooks:
       - id: shellcheck
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.3
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8 # frozen: v2.4.3
     hooks:
       - id: codespell
   # Check for hardcoded and leaked secrets.
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.0
+    rev: 6eaad039603a4de39fddd1cf5f727391efe9974e # frozen: v8.30.0
     hooks:
       - id: gitleaks
   # Audit GitHub Actions CI/CD setups.
   - repo: https://github.com/woodruffw/zizmor-pre-commit
-    rev: v1.34.0
+    rev: a8821fe59d8acea05adef9c37bbe982230518200 # frozen: v1.34.0
     hooks:
       - id: zizmor
   # JSON
   - repo: https://github.com/sirosen/check-jsonschema
-    rev: 0.40.0
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:
       - id: check-github-actions
       - id: check-github-workflows
   - repo: https://gitlab.com/bmares/check-json5
-    rev: v1.0.1
+    rev: 82381b1133603e4ff6eb3d866ec4501d121b669b # frozen: v1.0.1
     hooks:
       - id: check-json5
   # Markdown
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.25.0
+    rev: f9ea9a3fc0aa417e7aa0eef0d2477acbc75278c3 # frozen: v0.25.0
     hooks:
       - id: markdownlint-cli2
         exclude: |
@@ -86,7 +86,7 @@ repos:
           )
   # Format code with oxfmt for supported file types.
   - repo: https://github.com/oxc-project/mirrors-oxfmt
-    rev: v0.85.0
+    rev: 196d7f63a29e2249986aaeb14e469442a0e73c85 # frozen: v0.85.0
     hooks:
       - id: oxfmt
         types_or:
@@ -102,12 +102,12 @@ repos:
   #    - id: taplo-lint
   # Licensing: https://reuse.software
   - repo: https://github.com/fsfe/reuse-tool
-    rev: v6.3.0
+    rev: ea739bff9c6daa1c4c8a5c5dfd069f3fb0374728 # frozen: v6.3.0
     hooks:
       - id: reuse
   # Rust
   - repo: https://github.com/doublify/pre-commit-rust
-    rev: v1.0
+    rev: eeee35a89e69d5772bdee97db1a6a898467b686e # frozen: v1.0
     hooks:
       - id: fmt
         args: [--all, --]

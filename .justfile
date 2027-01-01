@@ -24,7 +24,7 @@ setup:
 
 # Upgrade (and update) dependencies
 upgrade: setup
-    pre-commit autoupdate
+    pre-commit autoupdate --freeze
     # Add --pinned for also considering pinned dependencies from time to time.
     cargo upgrade --ignore-rust-version --incompatible
     cargo update
